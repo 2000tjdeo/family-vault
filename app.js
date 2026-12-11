@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 7; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 8; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const CATS = ['금융', '포털·메일', '쇼핑', '구독', '통신', '집', '기타'];
 const METHODS = ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'];
@@ -12,6 +12,21 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // ponytail: 저장은 localStorage 한 칸(약 5MB). 문서·사진 첨부를 넣게 되면 IndexedDB로 옮긴다.
 let blob = (() => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } })();
 let S = null; // 열린 금고. 잠그면 null.
+// 주소 끝의 #import=…(gzip+base64 CSV)로 들어온 항목. '#' 뒤는 서버로 전송되지 않는다.
+// 금고를 열 때까지 이 탭에만 잠깐 두고, 주소창에서는 바로 지운다.
+const PKEY = 'family-vault-pending';
+{ const m = location.hash.match(/^#import=(.+)$/);
+  if (m) { sessionStorage.setItem(PKEY, m[1]); history.replaceState(null, '', location.pathname); } }
+const pending = () => sessionStorage.getItem(PKEY);
+async function flushPending() {
+  const p = pending(); if (!p || !S) return false;
+  sessionStorage.removeItem(PKEY);
+  try {
+    const bytes = Uint8Array.from(atob(p.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    await importCsv(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+    return true;
+  } catch (e) { toast('가져오지 못했어요: ' + e.message); return false; }
+}
 // 이 기기에서만 쓰는 간편 암호 포장. 금고 백업(blob)과 따로 둔다.
 const QKEY = 'family-vault-quick';
 let quick = (() => { try { return JSON.parse(localStorage.getItem(QKEY)) || {}; } catch { return {}; } })();
@@ -65,6 +80,7 @@ const WAITS = [0, 0, 0, 0, 0, 1, 5, 15, 60]; // n번째 오답 뒤 기다릴 분
 // 어떤 열쇠로 열었든 여기로 모인다. 이 기기에 간편 암호가 없으면(새 폰, 잊어버림) 새로 정하게 한다.
 async function afterUnlock() {
   if (quick.bio && !S.bio) { S.bio = quick.bio; delete quick.bio; saveQuick(); await save(); } // 버전 4의 저장 위치에서 옮김
+  if (quick.pin && await flushPending()) return;
   go(quick.pin || quick.asked ? 'home' : 'pinSetup');
 }
 
@@ -133,6 +149,7 @@ const vWelcome = () => `<main class="hero">
 <svg role="img" aria-label="가족 금고" width="64" height="64" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="16" fill="#fff"/><circle cx="32" cy="27" r="8" fill="#0B2E2C"/><path d="M28 30h8l3 16H25z" fill="#0B2E2C"/></svg>
 <h1>내가 없을 때도<br>가족이 곤란하지 않게</h1>
 <p>계정과 비밀번호를 이 기기에 잠가 두고, 필요한 가족에게만 꾸러미로 넘겨줍니다. 서버로 보내는 것은 없습니다.</p>
+${pending() ? '<p class="note">Mac에서 보낸 항목이 기다리고 있습니다. 금고를 만들면 바로 들어갑니다.</p>' : ''}
 <button class="white" data-a="start">시작하기</button>
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>
 <label class="link filelabel">백업 파일에서 되살리기<input type="file" accept=".json,application/json" data-imp="backup"></label>
@@ -172,6 +189,7 @@ async function pinSetupDone(pin) {
   quick.pin = { box: await V.pinWrap(S.dekRaw, pin, await deviceKey(true)), tries: 0 };
   const creating = !blob;
   quick.asked = true; saveQuick(); if (creating) await save();
+  if (await flushPending()) return;
   toast('간편 암호를 정했습니다'); go(creating && bioOk() ? 'bioOffer' : 'home');
 }
 const vLock = () => {
@@ -181,7 +199,7 @@ ${m !== 'pin' && quick.pin ? '<button class="link" data-a="lockTo" data-id="pin"
 ${m !== 'pw' && blob.pw ? '<button class="link" data-a="lockTo" data-id="pw">마스터 비밀번호로 열기</button>' : ''}
 ${m !== 'rk' && blob.rk ? '<button class="link" data-a="lockTo" data-id="rk">복구 키로 열기</button>' : ''}
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>${VER}`;
-  if (m === 'pin') return pinpad('간편 암호 입력', '', links);
+  if (m === 'pin') return pinpad('간편 암호 입력', pending() ? '금고를 열면 Mac에서 보낸 항목이 들어갑니다.' : '', links);
   if (m === 'none') return `<main class="hero">${LOGO}<h1>금고 열기</h1>${links}</main>`;
   return `<main class="hero">${LOGO}<h1>금고 열기</h1>
 <form data-f="unlock" class="card stack">
