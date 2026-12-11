@@ -18,6 +18,11 @@ await assert.rejects(V.unlock(blob2, 'correct horse battery'), '바꾼 뒤 옛 �
 assert.equal((await V.unlock(blob2, 'new password 123')).data.items.length, 1);
 assert.equal((await V.unlock(blob2, recoveryKey, true)).data.items.length, 1, '복구 키는 그대로 유효');
 
+const bare = await V.createVault();
+const bareBlob = await V.toBlob(bare.session);
+await assert.rejects(V.unlock(bareBlob, ''), '비밀번호 없는 금고는 비밀번호로 못 연다');
+assert.equal((await V.unlock(bareBlob, bare.recoveryKey, true)).data.items.length, 0, '복구 키로는 열린다');
+
 const dev = await V.newDeviceKey(), pinBox = await V.pinWrap(session.dekRaw, '482915', dev);
 assert.equal((await V.openWith(blob2, await V.pinUnwrap(pinBox, '482915', dev))).data.items.length, 1, 'PIN으로 열림');
 await assert.rejects(V.pinUnwrap(pinBox, '482916', dev), '틀린 PIN은 거부');

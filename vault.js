@@ -42,12 +42,13 @@ export const newItem = (f = {}) => ({
   certExpiry: '', recipientIds: [], shared: false, note: '', updated: Date.now(), ...f,
 });
 
-// 데이터 키(DEK) 하나를 비밀번호와 복구 키로 각각 감싼다. 둘 중 하나로 열 수 있다.
-export async function createVault(password) {
+// 데이터 키(DEK) 하나를 복구 키와 (정했다면) 마스터 비밀번호로 각각 감싼다.
+// 평소에는 기기 전용 간편 암호·생체 인증으로 열고, 비밀번호는 선택이다.
+export async function createVault(password = '') {
   const dekRaw = rand(32), recoveryKey = newCode();
   const session = {
     dekRaw, dek: await importDek(dekRaw),
-    pw: await wrap(password, dekRaw), rk: await wrap(norm(recoveryKey), dekRaw), data: emptyData(),
+    pw: password ? await wrap(password, dekRaw) : null, rk: await wrap(norm(recoveryKey), dekRaw), data: emptyData(),
   };
   return { session, recoveryKey };
 }
@@ -56,7 +57,9 @@ export async function toBlob(s) {
 }
 // 비밀번호나 복구 키가 틀리면 예외를 던진다 (AES-GCM 인증 실패).
 export async function unlock(blob, secret, useRecovery = false) {
-  return openWith(blob, await unwrap(useRecovery ? norm(secret) : secret, useRecovery ? blob.rk : blob.pw));
+  const w = useRecovery ? blob.rk : blob.pw;
+  if (!w) throw new Error('마스터 비밀번호를 정하지 않은 금고입니다');
+  return openWith(blob, await unwrap(useRecovery ? norm(secret) : secret, w));
 }
 export async function openWith(blob, dekRaw) {
   const dek = await importDek(dekRaw);
