@@ -1,10 +1,8 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 10; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 11; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
-const CATS = ['금융', '포털·메일', '쇼핑', '구독', '통신', '집', '기타'];
-const METHODS = ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'];
 const $app = document.getElementById('app'), $toast = document.getElementById('toast');
 // 가져온 CSV 등 외부 값이 화면에 들어가므로 모든 출력은 esc()를 거친다.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -27,7 +25,8 @@ async function moveInData(p) {
   const empty = !S.data.items.length && !S.data.recipients.length;
   const add = (to, from) => { const have = new Set(to.map((x) => x.id)); const fresh = from.filter((x) => !have.has(x.id)); to.push(...fresh); return fresh.length; };
   const n = add(S.data.items, d.items); add(S.data.recipients, d.recipients);
-  if (empty) Object.assign(S.data.settings, { days: d.settings.days, message: d.settings.message });
+  if (empty) { const { lastCheckin, easy, ...rest } = d.settings; Object.assign(S.data.settings, rest); }
+  V.syncCats(S.data);
   await save(); navigator.clipboard?.writeText('').catch(() => {});
   toast(n ? `${n}개를 옮겨 왔어요` : '이미 모두 들어 있습니다'); go('vault');
   return true;
@@ -56,7 +55,7 @@ const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
 const firstMode = () => (quick.pin ? 'pin' : blob?.pw ? 'pw' : blob?.rk ? 'rk' : 'none');
-const ui = { view: 'home', id: null, q: '', show: false, lockMode: firstMode(), pin: '', newRk: null, bundle: null, out: null };
+const ui = { view: 'home', id: null, q: '', cat: '', show: false, lockMode: firstMode(), pin: '', newRk: null, bundle: null, out: null };
 
 // 꺼낼 수 없는 기기 열쇠는 CryptoKey 그대로 IndexedDB에 둔다 (localStorage에는 못 넣는다).
 const idb = () => new Promise((res, rej) => {
@@ -117,7 +116,7 @@ function lock() {
 }
 let idleT;
 // 복구 키를 보여 주는 동안에는 잠그지 않는다. 그 화면은 한 번뿐이다.
-function idle() { clearTimeout(idleT); if (S) idleT = setTimeout(() => (ui.newRk ? idle() : lock()), 5 * 60e3); }
+function idle() { clearTimeout(idleT); if (S) idleT = setTimeout(() => (ui.newRk ? idle() : lock()), (S.data.settings.lockMin || 5) * 60e3); }
 function download(name, obj) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: 'application/json' }));
@@ -132,7 +131,7 @@ async function copy(text) {
   } catch { toast('복사하지 못했어요'); }
 }
 const item = () => S.data.items.find((i) => i.id === ui.id);
-const go = (view, id = null) => { Object.assign(ui, { view, id, show: false, pin: '', pinFirst: '' }); render(); };
+const go = (view, id = null) => { Object.assign(ui, { view, id, show: false, pin: '', pinFirst: '' }); if (view !== 'vault' && view !== 'item' && view !== 'edit') ui.cat = ''; render(); };
 
 const ICON = {
   home: '<path d="M4 11l8-7 8 7v9H4z"/>',
@@ -150,7 +149,7 @@ const back = (to, label) => `<button class="icon" data-a="go" data-id="${to}" ar
 
 function badge(i) {
   const d = V.certDays(i);
-  if (d !== null && d <= 30) return `<span class="tag warn">${d < 0 ? '인증서 만료' : `만료 ${d}일 전`}</span>`;
+  if (d !== null && d <= S.data.settings.certDays) return `<span class="tag warn">${d < 0 ? '인증서 만료' : `만료 ${d}일 전`}</span>`;
   return i.shared ? '<span class="tag">가족 공유</span>' : '';
 }
 const row = (i) => `<button class="row" data-a="open" data-id="${i.id}">
@@ -158,10 +157,18 @@ const row = (i) => `<button class="row" data-a="open" data-id="${i.id}">
 <span class="grow"><b>${esc(i.name)}</b><small>${esc(i.cat)}${i.user ? ' · ' + esc(i.user) : ''}</small></span>${badge(i)}</button>`;
 function listHtml() {
   const q = ui.q.trim().toLowerCase();
-  const items = S.data.items.filter((i) => !q || [i.name, i.user, i.url, i.cat].some((x) => x.toLowerCase().includes(q)))
+  const items = S.data.items.filter((i) => (!ui.cat || i.cat === ui.cat) && (!q || [i.name, i.user, i.url, i.cat].some((x) => x.toLowerCase().includes(q))))
     .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
   if (!items.length) return `<p class="empty">${q ? '찾는 항목이 없어요.' : '아직 담은 계정이 없어요. 아래 버튼으로 첫 항목을 적어 보세요.'}</p>`;
   return `<div class="card list">${items.map(row).join('')}</div>`;
+}
+
+function catChips() {
+  const count = {}; for (const i of S.data.items) count[i.cat] = (count[i.cat] || 0) + 1;
+  const cats = S.data.settings.cats.filter((c) => count[c]);
+  if (cats.length < 2) return '';
+  const chip = (id, label, n) => `<button class="chip ${ui.cat === id ? 'on' : ''}" aria-pressed="${ui.cat === id}" data-a="cat" data-id="${esc(id)}">${esc(label)} <span>${n}</span></button>`;
+  return `<div class="chips" role="group" aria-label="분류로 걸러 보기">${chip('', '전체', S.data.items.length)}${cats.map((c) => chip(c, c, count[c])).join('')}</div>`;
 }
 
 // ── 금고를 열기 전 화면 ──────────────────────────────────────────
@@ -256,7 +263,7 @@ ${b.message ? `<div class="note"><b>남긴 말</b><br>${esc(b.message)}</div>` :
 const views = {
   home() {
     const { settings: st, items, recipients } = S.data, left = V.daysLeft(st), al = V.alerts(S.data);
-    return `<header class="bar"><div class="grow"><small>이 기기의 금고</small><h1>내 금고</h1></div>
+    return `<header class="bar"><div class="grow"><small>${st.ownerName ? esc(st.ownerName) + '의 금고' : '이 기기의 금고'}</small><h1>내 금고</h1></div>
 <button class="pill" data-a="easyOn">쉬운 모드</button></header>
 <section class="panel"><small>안부 확인</small>
 <div class="big">${left > 0 ? `${left}일` : '기간 지남'}<span>${left > 0 ? '뒤에 다시 확인해요' : '확인 버튼을 눌러 주세요'}</span></div>
@@ -265,13 +272,15 @@ const views = {
 <div class="stats"><div><small>계정</small><b>${items.length}</b></div><div><small>가족 공유</small><b>${items.filter((i) => i.shared).length}</b></div><div><small>받는 사람</small><b>${recipients.length}</b></div></div>
 ${!S.bio && bioOk() ? '<button class="note warn action" data-a="go" data-id="settings"><b>Face ID를 켜 두세요</b><br>숫자 암호를 잊어도 금고를 열 수 있습니다. 설정에서 켭니다</button>' : ''}
 ${items.length ? '' : '<button class="note action" data-a="go" data-id="settings"><b>쓰던 비밀번호를 가져올 수 있어요</b><br>크롬 등에서 내보낸 CSV 파일을 설정에서 불러옵니다</button>'}
-${al.length ? `<h2>챙겨야 할 항목 ${al.length}개</h2><div class="card list">${al.slice(0, 6).map((a) => `<button class="row" data-a="open" data-id="${a.id}">
-<span class="grow"><b>${esc(a.name)}</b></span><span class="tag ${a.warn ? 'warn' : ''}">${a.text}</span></button>`).join('')}</div>` : ''}`;
+${al.length ? `<h2>챙겨야 할 항목 ${al.length}개</h2><div class="card list">${(ui.allAlerts ? al : al.slice(0, 5)).map((a) => `<button class="row" data-a="open" data-id="${a.id}">
+<span class="grow"><b>${esc(a.name)}</b></span><span class="tag ${a.warn ? 'warn' : ''}">${a.text}</span></button>`).join('')}</div>
+${al.length > 5 ? `<button class="link" data-a="allAlerts">${ui.allAlerts ? '접기' : `나머지 ${al.length - 5}개 모두 보기`}</button>` : ''}` : ''}`;
   },
   vault() {
     const easy = S.data.settings.easy;
     return `<h1>${easy ? '어떤 비밀번호가<br>필요하세요?' : '금고'}</h1>
 <label class="search">${easy ? '이름으로 찾기' : '<span class="sr">찾기</span>'}<input id="q" type="search" placeholder="예: 은행, 와이파이" value="${esc(ui.q)}"></label>
+${easy ? '' : catChips()}
 <div id="list">${listHtml()}</div>
 <button class="primary" data-a="edit">${easy ? '새 비밀번호 적어 두기' : '새 항목 추가'}</button>`;
   },
@@ -281,7 +290,7 @@ ${al.length ? `<h2>챙겨야 할 항목 ${al.length}개</h2><div class="card lis
     const f = (label, value, k) => value ? `<div class="field"><div class="grow"><small>${label}</small><span>${value}</span></div>${k ? `<button class="text" data-a="copy" data-k="${k}">복사</button>` : ''}</div>` : '';
     return `<header class="bar">${back('vault', '목록으로')}<span class="av" aria-hidden="true">${esc([...i.name][0] || '?')}</span>
 <div class="grow"><h1 class="small">${esc(i.name)}</h1><small>${esc(i.cat)} · ${new Date(i.updated).toLocaleDateString('ko-KR')} 수정</small></div></header>
-${d !== null && d <= 30 ? `<p class="note warn"><b>공동인증서가 ${d < 0 ? '만료되었습니다' : `${d}일 뒤 만료됩니다`}.</b> 갱신한 뒤 날짜를 바꿔 주세요.</p>` : ''}
+${d !== null && d <= S.data.settings.certDays ? `<p class="note warn"><b>공동인증서가 ${d < 0 ? '만료되었습니다' : `${d}일 뒤 만료됩니다`}.</b> 갱신한 뒤 날짜를 바꿔 주세요.</p>` : ''}
 <div class="card">${f('아이디', esc(i.user), 'user')}
 <div class="field"><div class="grow"><small>비밀번호</small><span class="${ui.show ? '' : 'dots'}">${ui.show ? esc(i.pass) : '••••••••••'}</span></div>
 <button class="text" data-a="show">${ui.show ? '숨기기' : '보기'}</button><button class="text" data-a="copy" data-k="pass">복사</button></div>
@@ -296,11 +305,11 @@ ${i.note ? `<div class="field col"><small>받는 사람에게 남기는 말</sma
     return `<header class="bar">${back(item() ? 'item' : 'vault', '취소')}<h1 class="small">${item() ? '항목 수정' : '새 항목'}</h1></header>
 <form data-f="item" class="stack">
 <label>이름<input name="name" required value="${esc(i.name)}" placeholder="예: 주거래 은행"></label>
-<label>분류<select name="cat">${CATS.map((c) => `<option ${c === i.cat ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+<label>분류<select name="cat">${[...new Set([...S.data.settings.cats, i.cat])].map((c) => `<option ${c === i.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
 <label>아이디<input name="user" value="${esc(i.user)}" autocomplete="off" autocapitalize="off"></label>
 <label>비밀번호<span class="inline"><input name="pass" type="text" value="${esc(i.pass)}" autocomplete="off" autocapitalize="off"><button type="button" class="ghost" data-a="gen">새로 만들기</button></span></label>
 <label>주소 (선택)<input name="url" type="url" value="${esc(i.url)}" placeholder="https://"></label>
-<fieldset><legend>로그인 방법</legend>${METHODS.map((m) => chk('methods', m, i.methods.includes(m), m)).join('')}</fieldset>
+<fieldset><legend>로그인 방법</legend>${[...new Set([...S.data.settings.methods, ...i.methods])].map((m) => chk('methods', m, i.methods.includes(m), m)).join('')}</fieldset>
 <label>공동인증서 만료일 (선택)<input name="certExpiry" type="date" value="${esc(i.certExpiry)}"></label>
 <fieldset><legend>내가 없을 때 받는 사람</legend>${S.data.recipients.map((r) => chk('rcp', r.id, i.recipientIds.includes(r.id), r.name)).join('') || '<p class="muted">전달 탭에서 받는 사람을 먼저 추가하세요.</p>'}</fieldset>
 ${chk('shared', '1', i.shared, '가족 공유함에 표시')}
@@ -320,7 +329,8 @@ ${outPanel()}`;
     const { settings: st, recipients, items } = S.data;
     return `<h1>전달 설정</h1><p class="sub">받는 사람마다 꾸러미 파일과 코드를 만들어 미리 전해 둡니다.</p>
 <section class="card pad"><h2>안부 확인 주기</h2><div class="four">${[30, 60, 90, 180].map((d) =>
-  `<button class="${st.days === d ? 'on' : ''}" aria-pressed="${st.days === d}" data-a="days" data-id="${d}">${d}일</button>`).join('')}</div></section>
+  `<button class="${st.days === d ? 'on' : ''}" aria-pressed="${st.days === d}" data-a="days" data-id="${d}">${d}일</button>`).join('')}</div>
+<form data-f="days" class="inline"><label class="grow"><span class="sr">직접 정하기 (일)</span><input name="days" type="number" inputmode="numeric" min="7" max="730" required value="${st.days}"></label><button class="ghost">일로 정하기</button></form></section>
 <section class="panel"><h2>이렇게 전달합니다</h2><ol>
 <li><b>꾸러미 만들기</b> 받는 사람에게 지정한 항목만 파일 하나에 잠급니다</li>
 <li><b>파일은 받는 사람에게</b> 메신저나 USB로 지금 보내 둡니다</li>
@@ -338,29 +348,51 @@ ${outPanel()}
 <button class="ghost">추가</button></form>`;
   },
   settings() {
+    const st = S.data.settings;
+    const opt = (vals, cur, unit) => vals.map((v) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${v}${unit}</option>`).join('');
     return `<h1>설정</h1>
 <div class="card list"><button class="row" data-a="easyOn"><span class="grow"><b>쉬운 모드</b><small>큰 글씨와 단순한 화면</small></span></button>
-<button class="row" data-a="lock"><span class="grow"><b>지금 잠그기</b><small>5분 동안 쓰지 않으면 자동으로 잠깁니다</small></span></button></div>
-<h2>이 기기에서 빠르게 열기</h2>
-${bioOk() ? `<div class="card list"><button class="row" data-a="${S.bio ? 'bioOff' : 'bioOn'}"><span class="grow"><b>Face ID·지문으로 열기</b><small>${S.bio ? '누르면 끕니다' : '숫자 암호를 잊었을 때도 열 수 있습니다'}</small></span><span class="tag">${S.bio ? '켜짐' : '꺼짐'}</span></button></div>` : ''}
-<div class="card list"><button class="row" data-a="go" data-id="pinSetup"><span class="grow"><b>간편 암호 ${quick.pin ? '바꾸기' : '정하기'}</b><small>숫자 6자리</small></span></button>
-<button class="row" data-a="newRk"><span class="grow"><b>복구 키 ${S.rk ? '새로 만들기' : '만들기'} (선택)</b><small>Face ID 없이 백업 파일을 열 때 쓰는 비상 열쇠</small></span><span class="tag">${S.rk ? '있음' : '없음'}</span></button></div>
-<h2>가져오기·내보내기</h2>
-<div class="card list"><label class="row filelabel"><span class="grow"><b>CSV에서 가져오기</b><small>크롬 등에서 내보낸 파일이나 이름·계정·비밀번호 열이 있는 표</small></span><input type="file" accept=".csv,text/csv" data-imp="csv"></label>
-<button class="row" data-a="moveOut"><span class="grow"><b>홈 화면 앱으로 옮기기</b><small>이 금고 내용을 복사합니다. 홈 화면의 가족 금고에서 붙여넣으세요</small></span></button>
-<button class="row" data-a="moveIn"><span class="grow"><b>옮겨 온 금고 붙여넣기</b><small>사파리에서 복사한 금고 내용을 여기에 넣습니다</small></span></button>
-<button class="row" data-a="pasteCsv"><span class="grow"><b>복사한 표 붙여넣기</b><small>Mac에서 복사한 CSV 내용을 파일 없이 바로 넣습니다</small></span></button>
-<button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. 같은 Apple 계정의 Face ID나 복구 키로 엽니다</small></span></button>
-<label class="row filelabel"><span class="grow"><b>백업 파일 불러오기</b><small>지금 금고를 백업 내용으로 바꿉니다</small></span><input type="file" accept=".json,application/json" data-imp="backup"></label></div>
-<form data-f="paste" class="card pad stack"><h2>직접 붙여넣기</h2>
-<label>위 버튼이 안 되면 여기를 길게 눌러 붙여넣기<textarea name="csv" rows="3" required autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></label>
+<button class="row" data-a="lock"><span class="grow"><b>지금 잠그기</b><small>${st.lockMin}분 동안 쓰지 않으면 자동으로 잠깁니다</small></span></button></div>
+
+<h2>금고 열기</h2>
+<div class="card list">${bioOk() ? `<button class="row" data-a="${S.bio ? 'bioOff' : 'bioOn'}"><span class="grow"><b>Face ID·지문으로 열기</b><small>${S.bio ? '누르면 끕니다' : '숫자 암호를 잊었을 때도 열 수 있습니다'}</small></span><span class="tag ${S.bio ? '' : 'warn'}">${S.bio ? '켜짐' : '꺼짐'}</span></button>` : ''}
+<button class="row" data-a="go" data-id="pinSetup"><span class="grow"><b>간편 암호 ${quick.pin ? '바꾸기' : '정하기'}</b><small>숫자 6자리</small></span></button></div>
+
+<h2>내 정보와 환경</h2>
+<form data-f="prefs" class="card pad stack">
+<label>내 이름 (꾸러미에 “누구의 금고”로 표시)<input name="ownerName" value="${esc(st.ownerName)}" placeholder="예: 아버지" autocomplete="off"></label>
+<div class="two"><label>자동 잠금<select name="lockMin">${opt([1, 5, 15, 30], st.lockMin, '분')}</select></label>
+<label>인증서 만료 알림<select name="certDays">${opt([7, 14, 30, 60], st.certDays, '일 전')}</select></label></div>
+<div class="two"><label>만들 비밀번호 길이<input name="genLen" type="number" inputmode="numeric" min="8" max="64" required value="${st.genLen}"></label>
+<label class="check"><input type="checkbox" name="genSym" ${st.genSym ? 'checked' : ''}>기호 넣기</label></div>
+<label>분류 (쉼표로 나눠 적기)<textarea name="cats" rows="2" required>${esc(st.cats.join(', '))}</textarea></label>
+<label>로그인 방법 (쉼표로 나눠 적기)<textarea name="methods" rows="2" required>${esc(st.methods.join(', '))}</textarea></label>
+<button class="ghost">저장</button></form>
+
+<h2>가져오기</h2>
+<div class="card list"><label class="row filelabel"><span class="grow"><b>CSV 파일에서 가져오기</b><small>크롬 등에서 내보낸 파일이나 이름·계정·비밀번호 열이 있는 표</small></span><input type="file" accept=".csv,text/csv" data-imp="csv"></label>
+<button class="row" data-a="pasteCsv"><span class="grow"><b>복사한 표 붙여넣기</b><small>복사해 둔 CSV 내용을 파일 없이 넣습니다</small></span></button>
+<button class="row" data-a="moveIn"><span class="grow"><b>옮겨 온 금고 붙여넣기</b><small>사파리에서 복사한 금고 내용을 여기에 넣습니다</small></span></button></div>
+
+<h2>내보내기와 백업</h2>
+<div class="card list"><button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. 같은 Apple 계정의 Face ID나 복구 키로 엽니다</small></span></button>
+<label class="row filelabel"><span class="grow"><b>백업 파일 불러오기</b><small>지금 금고를 백업 내용으로 바꿉니다</small></span><input type="file" accept=".json,application/json" data-imp="backup"></label>
+<button class="row" data-a="moveOut"><span class="grow"><b>홈 화면 앱으로 옮기기</b><small>이 금고 내용을 복사합니다. 홈 화면의 가족 금고에서 붙여넣으세요</small></span></button></div>
+
+<details id="adv" class="card" ${ui.adv ? 'open' : ''}><summary><b>고급</b><small>복구 키, 마스터 비밀번호, 금고 삭제</small></summary><div class="stack pad">
+<button class="ghost" data-a="newRk">복구 키 ${S.rk ? '새로 만들기' : '만들기'} (선택)</button>
+<p class="muted">Face ID 없이 백업 파일을 열 때 쓰는 비상 열쇠입니다. 지금은 ${S.rk ? '있습니다' : '없습니다'}.</p>
+<button class="ghost" data-a="tagsToCats">메모의 “태그”를 분류로 옮기기</button>
+<p class="muted">예전에 가져온 항목의 메모에 “태그: …” 줄이 있으면 그 값을 분류로 바꿉니다.</p>
+<form data-f="paste" class="stack"><h2>직접 붙여넣기</h2>
+<label>붙여넣기 버튼이 안 될 때 여기를 길게 눌러 붙여넣기<textarea name="csv" rows="3" required autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></label>
 <button class="ghost">붙여넣은 내용 가져오기</button></form>
-<form data-f="password" class="card pad stack"><h2>마스터 비밀번호 ${S.pw ? '바꾸기' : '추가 (선택)'}</h2>
+<form data-f="password" class="stack"><h2>마스터 비밀번호 ${S.pw ? '바꾸기' : '추가 (선택)'}</h2>
 <p class="muted">정해 두면 백업 파일을 비밀번호로도 열 수 있습니다.</p>
 <label>새 비밀번호 (10자 이상)<input name="pw" type="password" minlength="10" required autocomplete="new-password"></label>
 <label>한 번 더<input name="pw2" type="password" minlength="10" required autocomplete="new-password"></label>
 <button class="ghost">저장</button></form>
-<button class="ghost danger" data-a="wipe">이 기기에서 금고 삭제</button>${VER}`;
+<button class="ghost danger" data-a="wipe">이 기기에서 금고 삭제</button></div></details>${VER}`;
   },
 };
 const outPanel = () => ui.out ? `<section class="panel" id="out"><small>${esc(ui.out.to)}에게 줄 꾸러미 코드</small>
@@ -385,11 +417,13 @@ function render() {
   }
   $app.innerHTML = h;
   window.scrollTo(0, 0);
+  // 화면이 바뀐 것을 화면 낭독기가 알 수 있게 새 제목으로 초점을 옮긴다.
+  const h1 = $app.querySelector('h1'); if (h1 && !$app.querySelector('[autofocus]')) { h1.tabIndex = -1; h1.focus({ preventScroll: true }); }
   idle();
 }
 
 async function bundleFor(items, to) {
-  const { code, file } = await V.makeBundle(items, { to, from: '', message: S.data.settings.message });
+  const { code, file } = await V.makeBundle(items, { to, from: S.data.settings.ownerName, message: S.data.settings.message });
   download(`가족금고-꾸러미-${to}.json`, file);
   ui.out = { to, code }; render();
   document.getElementById('out')?.scrollIntoView();
@@ -470,7 +504,10 @@ const actions = {
     try { await importCsv(text); } catch (e) { toast('가져오지 못했어요: ' + e.message); }
   },
   lock,
-  gen: () => { document.querySelector('[name=pass]').value = V.genPassword(); },
+  gen: () => { document.querySelector('[name=pass]').value = V.genPassword(S.data.settings.genLen, S.data.settings.genSym); },
+  cat: (id) => { ui.cat = id; render(); },
+  allAlerts: () => { ui.allAlerts = !ui.allAlerts; render(); },
+  async tagsToCats() { const n = V.tagsToCats(S.data); await save(); toast(n ? `${n}개 항목의 태그를 분류로 옮겼어요` : '옮길 태그가 없어요'); render(); },
   async del() {
     if (!confirm(`“${item().name}” 항목을 삭제할까요? 되돌릴 수 없습니다.`)) return;
     S.data.items = S.data.items.filter((i) => i.id !== ui.id); await save(); go('vault');
@@ -527,6 +564,20 @@ const forms = {
     if (i) Object.assign(i, f); else { i = V.newItem(f); S.data.items.push(i); }
     await save(); go('item', i.id);
   },
+  async days(fd) {
+    const d = Math.round(Number(fd.get('days')));
+    if (!(d >= 7 && d <= 730)) return toast('7일에서 730일 사이로 정해 주세요');
+    S.data.settings.days = d; await save(); toast(`${d}일마다 확인합니다`); render();
+  },
+  async prefs(fd) {
+    const st = S.data.settings, listOf = (k) => [...new Set(fd.get(k).split(',').map((x) => x.trim()).filter(Boolean))];
+    const cats = listOf('cats'), methods = listOf('methods'), len = Math.round(Number(fd.get('genLen')));
+    if (!cats.length || !methods.length) return toast('분류와 로그인 방법은 하나 이상 있어야 합니다');
+    if (!(len >= 8 && len <= 64)) return toast('비밀번호 길이는 8에서 64 사이로 정해 주세요');
+    Object.assign(st, { ownerName: fd.get('ownerName').trim(), lockMin: Number(fd.get('lockMin')), certDays: Number(fd.get('certDays')), genLen: len, genSym: fd.has('genSym'), cats, methods });
+    V.syncCats(S.data); // 쓰는 중인 분류를 목록에서 지웠다면 다시 넣어 항목이 분류를 잃지 않게 한다
+    await save(); toast('저장했습니다'); render();
+  },
   async recipient(fd) {
     S.data.recipients.push({ id: crypto.randomUUID(), name: fd.get('name').trim(), contact: fd.get('contact').trim() });
     await save(); render();
@@ -545,7 +596,7 @@ async function importCsv(text) {
   const sig = (i) => JSON.stringify([i.name, i.user, i.pass]);
   const have = new Set(S.data.items.map(sig));
   const items = V.csvToItems(text).filter((i) => !have.has(sig(i)) && have.add(sig(i)));
-  S.data.items.push(...items); await save();
+  S.data.items.push(...items); V.syncCats(S.data); await save();
   toast(items.length ? `${items.length}개를 가져왔어요` : '새로 가져올 항목이 없어요 (이미 들어 있습니다)');
   go('vault');
 }
@@ -582,6 +633,7 @@ document.addEventListener('input', (e) => {
   idle();
   if (e.target.id === 'q') { ui.q = e.target.value; document.getElementById('list').innerHTML = listHtml(); }
 });
+document.addEventListener('toggle', (e) => { if (e.target.id === 'adv') ui.adv = e.target.open; }, true);
 document.addEventListener('keydown', (e) => {
   if (!document.querySelector('.keys')) return;
   if (/^[0-9]$/.test(e.key)) actions.key(e.key); else if (e.key === 'Backspace') actions.key('del');

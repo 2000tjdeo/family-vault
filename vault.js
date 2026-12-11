@@ -33,10 +33,29 @@ const A32 = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const newCode = () => [...rand(24)].map((b) => A32[b & 31]).join('').match(/.{4}/g).join('-');
 const norm = (s) => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-export const emptyData = () => ({
-  items: [], recipients: [],
-  settings: { days: 90, lastCheckin: Date.now(), easy: false, message: '' },
+// 사용자가 설정에서 바꿀 수 있는 값의 기본값. 예전 금고에 없는 항목은 열 때 이 값으로 채운다.
+export const DEFAULTS = () => ({
+  days: 90, lastCheckin: Date.now(), easy: false, message: '', ownerName: '',
+  cats: ['금융', '포털·메일', '쇼핑', '구독', '통신', '집', '기타'],
+  methods: ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'],
+  lockMin: 5, certDays: 30, genLen: 20, genSym: true,
 });
+export const emptyData = () => ({ items: [], recipients: [], settings: DEFAULTS() });
+// 항목이 쓰는 분류가 목록에 없으면 목록에 더한다 (가져오기·옮기기 뒤에 부른다).
+export function syncCats(data) {
+  for (const it of data.items) if (it.cat && !data.settings.cats.includes(it.cat)) data.settings.cats.push(it.cat);
+}
+// 예전 가져오기는 CSV의 태그를 메모에 "태그: 값"으로 넣었다. 그 줄을 분류로 옮긴다. 옮긴 개수를 돌려준다.
+export function tagsToCats(data) {
+  let n = 0;
+  for (const it of data.items) {
+    const m = it.note.match(/^태그: (.+)$/m);
+    if (!m) continue;
+    it.cat = m[1].trim(); it.note = it.note.replace(/^태그: .+\n?/m, '').trimEnd(); n++;
+  }
+  syncCats(data);
+  return n;
+}
 // 밖에서 들어온 금고 내용(옮겨 붙여넣기)을 앱이 기대하는 모양으로 맞춘다. 모양이 아니면 예외.
 export function cleanData(d) {
   if (!d || !Array.isArray(d.items)) throw new Error('금고 내용이 아닙니다');
@@ -49,7 +68,11 @@ export function cleanData(d) {
       shared: !!i.shared, note: str(i.note), updated: Number(i.updated) || Date.now(),
     })),
     recipients: (Array.isArray(d.recipients) ? d.recipients : []).map((r) => ({ id: str(r.id), name: str(r.name), contact: str(r.contact) })),
-    settings: { ...base.settings, days: Number(d.settings?.days) || 90, message: str(d.settings?.message) },
+    settings: {
+      ...base.settings, days: Number(d.settings?.days) || 90, message: str(d.settings?.message), ownerName: str(d.settings?.ownerName),
+      cats: list(d.settings?.cats).filter(Boolean).length ? list(d.settings.cats).filter(Boolean) : base.settings.cats,
+      methods: list(d.settings?.methods).filter(Boolean).length ? list(d.settings.methods).filter(Boolean) : base.settings.methods,
+    },
   };
 }
 export const newItem = (f = {}) => ({
@@ -84,6 +107,7 @@ export async function unlock(blob, secret, useRecovery = false) {
 export async function openWith(blob, dekRaw) {
   const dek = await importDek(dekRaw);
   const data = JSON.parse(dec.decode(await open(dek, blob.data)));
+  data.settings = { ...DEFAULTS(), ...data.settings };
   return { dekRaw, dek, pw: blob.pw, rk: blob.rk, bio: blob.bio || null, data };
 }
 
@@ -118,17 +142,17 @@ export const daysLeft = (st, now = Date.now()) => st.days - Math.floor((now - st
 export const certDays = (it, now = Date.now()) =>
   it.certExpiry ? Math.ceil((Date.parse(it.certExpiry) - now) / DAY) : null;
 export function alerts(data, now = Date.now()) {
-  const out = [];
+  const out = [], limit = data.settings?.certDays ?? 30;
   for (const it of data.items) {
     const d = certDays(it, now);
-    if (d !== null && d <= 30) out.push({ id: it.id, name: it.name, warn: true, text: d < 0 ? '인증서 만료됨' : `인증서 만료 ${d}일 전` });
+    if (d !== null && d <= limit) out.push({ id: it.id, name: it.name, warn: true, text: d < 0 ? '인증서 만료됨' : `인증서 만료 ${d}일 전` });
     else if (!it.recipientIds.length) out.push({ id: it.id, name: it.name, warn: false, text: '받는 사람 없음' });
   }
   return out.sort((a, b) => b.warn - a.warn);
 }
 
-export function genPassword(n = 20) {
-  const A = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*-_';
+export function genPassword(n = 20, symbols = true) {
+  const A = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789' + (symbols ? '!@#$%^&*-_' : '');
   const limit = 256 - (256 % A.length); // 나머지 편향을 없애려고 limit 이상은 버린다
   let out = '';
   while (out.length < n) for (const b of rand(n * 2)) if (b < limit && out.length < n) out += A[b % A.length];
@@ -159,6 +183,7 @@ export function parseCsv(text) {
 const COLS = {
   name: ['name', 'title', '이름', '사이트'], url: ['url', 'website', '주소'],
   user: ['username', 'login', 'account', '계정', '아이디'], pass: ['password', '비밀번호', '암호'], note: ['note', 'notes', '메모'],
+  cat: ['category', 'folder', 'tag', 'tags', '분류', '태그'],
 };
 export function csvToItems(text) {
   const [head = [], ...rows] = parseCsv(text);
@@ -169,7 +194,7 @@ export function csvToItems(text) {
   return rows.map((r) => {
     const extra = head.map((h, i) => (!known.has(i) && r[i]?.trim() ? `${h.trim()}: ${r[i].trim()}` : '')).filter(Boolean);
     return newItem({
-      name: r[at.name] || r[at.url] || '이름 없음', url: r[at.url] || '', user: r[at.user] || '', pass: r[at.pass] || '',
+      name: r[at.name] || r[at.url] || '이름 없음', cat: r[at.cat]?.trim() || '기타', url: r[at.url] || '', user: r[at.user] || '', pass: r[at.pass] || '',
       note: [r[at.note] || '', ...extra].filter(Boolean).join('\n'), methods: ['비밀번호'],
     });
   });

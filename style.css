@@ -127,3 +127,35 @@ footer { justify-content: center; }
 .pinpad p { font-size: 0.875em; max-width: 300px; }
 .ver { text-align: center; opacity: 0.7; margin-top: auto; }
 .keys button.word { font-size: 0.875rem; font-weight: 700; line-height: 1.2; }
+
+/* 분류 필터 */
+.chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -20px; padding: 2px 20px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { flex: none; min-height: 44px; padding: 0 14px; border: 1px solid #C9D2CE; border-radius: 22px; background: #fff; font-size: 0.8125em; font-weight: 500; white-space: nowrap; }
+.chip span { color: var(--muted); font-weight: 400; }
+.chip.on { background: var(--ink); border-color: var(--ink); color: #fff; font-weight: 700; }
+.chip.on span { color: #C9EEEA; }
+/* 눌렀을 때 반응 */
+button:not(:disabled):active, .row.filelabel:active { filter: brightness(0.94); }
+.row { transition: background 0.1s; }
+button.row:active, label.row:active { background: #F0F4F2; }
+h1:focus { outline: none; }
+/* 접어 두는 고급 영역 */
+details.card { padding: 0; }
+details.card > summary { padding: 8px 16px; min-height: 60px; list-style: none; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::after { content: '펼치기'; position: absolute; right: 36px; margin-top: -30px; font-size: 0.8125em; font-weight: 700; color: var(--deep); }
+details.card[open] > summary::after { content: '접기'; }
+details.card { position: relative; }
+.pad { padding: 16px; }
+details .pad { padding-top: 4px; }
+.two label { min-width: 0; }
+.two label.check { align-self: end; min-height: 50px; }
+form.inline { margin-top: 10px; align-items: stretch; }
+form.inline button { white-space: nowrap; }
+main.hero { justify-content: flex-start; }
+@media (min-height: 760px) { main.hero.pinpad { padding-top: 72px; } }
+/* 파일 고르기: 못생긴 기본 버튼은 숨기고 줄 전체를 누르는 곳으로 쓴다 (키보드 초점은 그대로 받는다). */
+.filelabel { position: relative; }
+.filelabel input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.filelabel:focus-within { outline: 3px solid var(--deep); outline-offset: 2px; }
