@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import * as V from './vault.js';
 
-const { session, recoveryKey } = await V.createVault('correct horse battery');
+const { session } = await V.createVault('correct horse battery');
+const recoveryKey = await V.addRecovery(session);
 session.data.items.push(V.newItem({ name: '은행', pass: 'p@ss', recipientIds: ['r1'] }));
 const blob = JSON.parse(JSON.stringify(await V.toBlob(session)));
 assert.ok(!JSON.stringify(blob).includes('p@ss'), '저장본에 평문이 없어야 한다');
@@ -21,7 +22,10 @@ assert.equal((await V.unlock(blob2, recoveryKey, true)).data.items.length, 1, '�
 const bare = await V.createVault();
 const bareBlob = await V.toBlob(bare.session);
 await assert.rejects(V.unlock(bareBlob, ''), '비밀번호 없는 금고는 비밀번호로 못 연다');
-assert.equal((await V.unlock(bareBlob, bare.recoveryKey, true)).data.items.length, 0, '복구 키로는 열린다');
+await assert.rejects(V.unlock(bareBlob, V.newCode(), true), '복구 키를 안 만든 금고는 복구 키로 못 연다');
+bare.session.bio = { id: 'x', salt: 'y', box: await V.keyWrap(bare.session.dekRaw, new Uint8Array(32)) };
+const bareBlob2 = JSON.parse(JSON.stringify(await V.toBlob(bare.session)));
+assert.equal((await V.openWith(bareBlob2, await V.keyUnwrap(bareBlob2.bio.box, new Uint8Array(32)))).bio.id, 'x', '생체 포장은 백업에 함께 들어간다');
 
 const dev = await V.newDeviceKey(), pinBox = await V.pinWrap(session.dekRaw, '482915', dev);
 assert.equal((await V.openWith(blob2, await V.pinUnwrap(pinBox, '482915', dev))).data.items.length, 1, 'PIN으로 열림');

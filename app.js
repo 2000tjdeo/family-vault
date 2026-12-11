@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 4; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 5; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const CATS = ['금융', '포털·메일', '쇼핑', '구독', '통신', '집', '기타'];
 const METHODS = ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'];
@@ -12,7 +12,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // ponytail: 저장은 localStorage 한 칸(약 5MB). 문서·사진 첨부를 넣게 되면 IndexedDB로 옮긴다.
 let blob = (() => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } })();
 let S = null; // 열린 금고. 잠그면 null.
-// 이 기기에서만 쓰는 빠른 열기(간편 암호·생체 인증) 포장. 금고 백업(blob)과 따로 둔다.
+// 이 기기에서만 쓰는 간편 암호 포장. 금고 백업(blob)과 따로 둔다.
 const QKEY = 'family-vault-quick';
 let quick = (() => { try { return JSON.parse(localStorage.getItem(QKEY)) || {}; } catch { return {}; } })();
 const saveQuick = () => localStorage.setItem(QKEY, JSON.stringify(quick));
@@ -20,7 +20,7 @@ const clearQuick = () => { quick = {}; localStorage.removeItem(QKEY); };
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
-const firstMode = () => (quick.pin ? 'pin' : blob?.pw ? 'pw' : 'rk');
+const firstMode = () => (quick.pin ? 'pin' : blob?.pw ? 'pw' : blob?.rk ? 'rk' : 'none');
 const ui = { view: 'home', id: null, q: '', show: false, lockMode: firstMode(), pin: '', newRk: null, bundle: null, out: null };
 
 // 꺼낼 수 없는 기기 열쇠는 CryptoKey 그대로 IndexedDB에 둔다 (localStorage에는 못 넣는다).
@@ -39,8 +39,8 @@ async function deviceKey(create = false) {
 const bioOk = () => !!window.PublicKeyCredential && !!navigator.credentials;
 async function prfGet() {
   const c = await navigator.credentials.get({ publicKey: {
-    challenge: rand(32), allowCredentials: [{ type: 'public-key', id: unb64(quick.bio.id) }], userVerification: 'required',
-    extensions: { prf: { eval: { first: unb64(quick.bio.salt) } } },
+    challenge: rand(32), allowCredentials: [{ type: 'public-key', id: unb64(blob.bio.id) }], userVerification: 'required',
+    extensions: { prf: { eval: { first: unb64(blob.bio.salt) } } },
   } });
   const r = c.getClientExtensionResults().prf?.results?.first;
   if (!r) throw new Error('no prf');
@@ -49,16 +49,23 @@ async function prfGet() {
 function paintDots() { document.querySelectorAll('.dots6 span').forEach((el, i) => el.classList.toggle('on', i < ui.pin.length)); }
 async function pinUnlock(pin) {
   // 시도 횟수는 계산 전에 먼저 기록한다. 도중에 탭을 닫아도 횟수가 되돌아가지 않는다.
+  const left = (quick.pin.until || 0) - Date.now();
+  if (left > 0) { toast(`${Math.ceil(left / 60e3)}분 뒤에 다시 시도해 주세요`); return paintDots(); }
   quick.pin.tries = (quick.pin.tries || 0) + 1; saveQuick();
   try { S = await V.openWith(blob, await V.pinUnwrap(quick.pin.box, pin, await deviceKey())); } catch {
-    if (quick.pin.tries >= 5) {
-      delete quick.pin; saveQuick();
-      ui.lockMode = firstMode();
-      toast(`5번 틀려서 간편 암호를 지웠습니다. ${blob.pw ? '마스터 비밀번호나 ' : ''}복구 키로 열어 주세요`); return render();
-    }
-    toast(`맞지 않습니다 (${5 - quick.pin.tries}번 남음)`); return paintDots();
+    // 아이폰처럼 틀릴수록 오래 기다리게 한다. 지우지는 않는다: 복구 키가 없는 금고는 지우면 영영 잃는다.
+    const wait = WAITS[Math.min(quick.pin.tries, WAITS.length - 1)];
+    if (wait) { quick.pin.until = Date.now() + wait * 60e3; saveQuick(); toast(`여러 번 틀렸습니다. ${wait}분 뒤에 다시 시도해 주세요`); }
+    else toast('맞지 않습니다. 다시 눌러 주세요');
+    return paintDots();
   }
-  quick.pin.tries = 0; saveQuick(); go('home');
+  quick.pin.tries = 0; delete quick.pin.until; saveQuick(); await afterUnlock();
+}
+const WAITS = [0, 0, 0, 0, 0, 1, 5, 15, 60]; // n번째 오답 뒤 기다릴 분
+// 어떤 열쇠로 열었든 여기로 모인다. 이 기기에 간편 암호가 없으면(새 폰, 잊어버림) 새로 정하게 한다.
+async function afterUnlock() {
+  if (quick.bio && !S.bio) { S.bio = quick.bio; delete quick.bio; saveQuick(); await save(); } // 버전 4의 저장 위치에서 옮김
+  go(quick.pin || quick.asked ? 'home' : 'pinSetup');
 }
 
 let toastT;
@@ -73,7 +80,7 @@ function lock() {
   render();
 }
 let idleT;
-// 복구 키를 보여 주는 동안에는 잠그지 않는다. 그 화면은 한 번뿐이라 놓치면 되찾을 수 없다.
+// 복구 키를 보여 주는 동안에는 잠그지 않는다. 그 화면은 한 번뿐이다.
 function idle() { clearTimeout(idleT); if (S) idleT = setTimeout(() => (ui.newRk ? idle() : lock()), 5 * 60e3); }
 function download(name, obj) {
   const a = document.createElement('a');
@@ -133,10 +140,10 @@ ${VER}</main>`;
 
 const vRk = () => `<main>
 <h1>복구 키를<br>안전한 곳에 두세요</h1>
-<p class="sub">간편 암호를 5번 틀리거나 폰을 바꾸면 이 키가 있어야 금고를 엽니다. 이 화면은 다시 나오지 않습니다.</p>
+<p class="sub">Face ID를 쓸 수 없는 기기에서 백업 파일을 열 때 쓰는 비상 열쇠입니다. 이 화면은 다시 나오지 않습니다. 새로 만들면 예전 키는 못 씁니다.</p>
 <div class="panel"><small>내 복구 키</small><div class="code">${ui.newRk.split('-').map((g) => `<span>${g}</span>`).join('')}</div>
 <button class="ghost" data-a="copyRk">복사</button></div>
-<p class="note warn">이 키를 잃은 채로 간편 암호까지 막히면 누구도 금고를 열 수 없습니다. 종이에 적어 따로 보관하세요.</p>
+<p class="note warn">종이에 적어 따로 보관하세요. 이 키를 가진 사람은 백업 파일을 열 수 있습니다.</p>
 <label class="check"><input type="checkbox" id="rkok">복구 키를 보관했어요</label>
 <button class="primary" data-a="rkDone" id="rkbtn" disabled>다음</button>
 </main>`;
@@ -148,9 +155,14 @@ const pinpad = (title, sub, links) => `<main class="hero pinpad">${LOGO}<h1>${ti
 <div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-a="key" data-id="${n}">${n}</button>`).join('')}
 <span></span><button data-a="key" data-id="0">0</button><button data-a="key" data-id="del" aria-label="지우기">←</button></div>${links}</main>`;
 const vPinSetup = () => pinpad(ui.pinFirst ? '한 번 더 눌러 주세요' : '간편 암호 정하기',
-  ui.pinFirst ? '' : '숫자 6자리로 금고를 엽니다. 이 기기에서만 통하고, 5번 틀리면 복구 키가 필요합니다.',
-  // 마스터 비밀번호가 없으면 간편 암호가 평소 유일한 열쇠라서 건너뛸 수 없다.
-  blob && S.pw ? '<button class="link" data-a="pinLater">나중에 하기</button>' : (blob ? '' : '<button class="link" data-a="cancelStart">취소</button>'));
+  ui.pinFirst ? '' : '숫자 6자리로 금고를 엽니다. 잊지 않을 번호로 정해 주세요.',
+  // 다른 열쇠가 하나도 없으면 간편 암호가 유일한 열쇠라서 건너뛸 수 없다.
+  !blob ? '<button class="link" data-a="cancelStart">취소</button>'
+    : quick.pin || S.pw || S.bio ? '<button class="link" data-a="pinLater">나중에 하기</button>' : '');
+const vBioOffer = () => `<main class="hero">${LOGO}<h1>Face ID도<br>켜 둘까요?</h1>
+<p>숫자 암호를 잊어도 얼굴이나 지문으로 금고를 열 수 있습니다. 켜 두지 않으면, 번호를 잊었을 때 금고를 되찾을 방법이 없습니다.</p>
+<button class="white" data-a="bioOn">Face ID·지문 켜기</button>
+<button class="link" data-a="go" data-id="home">나중에 하기</button></main>`;
 async function pinSetupDone(pin) {
   if (!ui.pinFirst) {
     if (/^(.)\1{5}$/.test(pin) || '01234567890'.includes(pin) || '09876543210'.includes(pin)) return toast('너무 쉬운 번호입니다. 다른 번호로 정해 주세요'), paintDots();
@@ -158,17 +170,19 @@ async function pinSetupDone(pin) {
   }
   if (pin !== ui.pinFirst) { ui.pinFirst = ''; toast('두 번호가 서로 다릅니다. 처음부터 다시 정해 주세요'); return render(); }
   quick.pin = { box: await V.pinWrap(S.dekRaw, pin, await deviceKey(true)), tries: 0 };
-  saveQuick(); if (!blob) await save();
-  toast('간편 암호를 켰습니다'); go('home');
+  const creating = !blob;
+  quick.asked = true; saveQuick(); if (creating) await save();
+  toast('간편 암호를 정했습니다'); go(creating && bioOk() ? 'bioOffer' : 'home');
 }
 const vLock = () => {
   const m = ui.lockMode;
-  const links = `${quick.bio ? '<button class="white" data-a="bioUnlock">Face ID·지문으로 열기</button>' : ''}
+  const links = `${blob.bio ? '<button class="white" data-a="bioUnlock">Face ID·지문으로 열기</button>' : ''}
 ${m !== 'pin' && quick.pin ? '<button class="link" data-a="lockTo" data-id="pin">간편 암호로 열기</button>' : ''}
 ${m !== 'pw' && blob.pw ? '<button class="link" data-a="lockTo" data-id="pw">마스터 비밀번호로 열기</button>' : ''}
-${m !== 'rk' ? '<button class="link" data-a="lockTo" data-id="rk">암호를 잊었어요 (복구 키로 열기)</button>' : ''}
+${m !== 'rk' && blob.rk ? '<button class="link" data-a="lockTo" data-id="rk">복구 키로 열기</button>' : ''}
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>${VER}`;
   if (m === 'pin') return pinpad('간편 암호 입력', '', links);
+  if (m === 'none') return `<main class="hero">${LOGO}<h1>금고 열기</h1>${links}</main>`;
   return `<main class="hero">${LOGO}<h1>금고 열기</h1>
 <form data-f="unlock" class="card stack">
 <label>${m === 'rk' ? '복구 키' : '마스터 비밀번호'}
@@ -209,6 +223,7 @@ const views = {
 <p>${st.days}일마다 확인하면서, 가족에게 준 꾸러미가 지금 내용과 맞는지 살펴보세요.</p>
 <div class="two"><button class="white" data-a="checkin">지금 확인하기</button><button class="outline" data-a="go" data-id="handover">전달 설정</button></div></section>
 <div class="stats"><div><small>계정</small><b>${items.length}</b></div><div><small>가족 공유</small><b>${items.filter((i) => i.shared).length}</b></div><div><small>받는 사람</small><b>${recipients.length}</b></div></div>
+${!S.bio && bioOk() ? '<button class="note warn action" data-a="go" data-id="settings"><b>Face ID를 켜 두세요</b><br>숫자 암호를 잊어도 금고를 열 수 있습니다. 설정에서 켭니다</button>' : ''}
 ${items.length ? '' : '<button class="note action" data-a="go" data-id="settings"><b>쓰던 비밀번호를 가져올 수 있어요</b><br>크롬 등에서 내보낸 CSV 파일을 설정에서 불러옵니다</button>'}
 ${al.length ? `<h2>챙겨야 할 항목 ${al.length}개</h2><div class="card list">${al.slice(0, 6).map((a) => `<button class="row" data-a="open" data-id="${a.id}">
 <span class="grow"><b>${esc(a.name)}</b></span><span class="tag ${a.warn ? 'warn' : ''}">${a.text}</span></button>`).join('')}</div>` : ''}`;
@@ -287,15 +302,15 @@ ${outPanel()}
 <div class="card list"><button class="row" data-a="easyOn"><span class="grow"><b>쉬운 모드</b><small>큰 글씨와 단순한 화면</small></span></button>
 <button class="row" data-a="lock"><span class="grow"><b>지금 잠그기</b><small>5분 동안 쓰지 않으면 자동으로 잠깁니다</small></span></button></div>
 <h2>이 기기에서 빠르게 열기</h2>
-${bioOk() ? `<div class="card list"><button class="row" data-a="${quick.bio ? 'bioOff' : 'bioOn'}"><span class="grow"><b>Face ID·지문으로 열기</b><small>${quick.bio ? '누르면 끕니다' : '가장 안전하고 편한 방법입니다'}</small></span><span class="tag">${quick.bio ? '켜짐' : '꺼짐'}</span></button></div>` : ''}
-${quick.pin ? '<div class="card list"><button class="row" data-a="pinOff"><span class="grow"><b>간편 암호 (숫자 6자리)</b><small>누르면 끕니다</small></span><span class="tag">켜짐</span></button></div>'
-    : '<div class="card list"><button class="row" data-a="go" data-id="pinSetup"><span class="grow"><b>간편 암호 (숫자 6자리)</b><small>아이폰처럼 숫자판으로 엽니다</small></span><span class="tag">꺼짐</span></button></div>'}
+${bioOk() ? `<div class="card list"><button class="row" data-a="${S.bio ? 'bioOff' : 'bioOn'}"><span class="grow"><b>Face ID·지문으로 열기</b><small>${S.bio ? '누르면 끕니다' : '숫자 암호를 잊었을 때도 열 수 있습니다'}</small></span><span class="tag">${S.bio ? '켜짐' : '꺼짐'}</span></button></div>` : ''}
+<div class="card list"><button class="row" data-a="go" data-id="pinSetup"><span class="grow"><b>간편 암호 ${quick.pin ? '바꾸기' : '정하기'}</b><small>숫자 6자리</small></span></button>
+<button class="row" data-a="newRk"><span class="grow"><b>복구 키 ${S.rk ? '새로 만들기' : '만들기'} (선택)</b><small>Face ID 없이 백업 파일을 열 때 쓰는 비상 열쇠</small></span><span class="tag">${S.rk ? '있음' : '없음'}</span></button></div>
 <h2>가져오기·내보내기</h2>
 <div class="card list"><label class="row filelabel"><span class="grow"><b>CSV에서 가져오기</b><small>크롬·엣지 등에서 내보낸 비밀번호 파일</small></span><input type="file" accept=".csv,text/csv" data-imp="csv"></label>
-<button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. 복구 키나 마스터 비밀번호로만 열립니다</small></span></button>
+<button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. 같은 Apple 계정의 Face ID나 복구 키로 엽니다</small></span></button>
 <label class="row filelabel"><span class="grow"><b>백업 파일 불러오기</b><small>지금 금고를 백업 내용으로 바꿉니다</small></span><input type="file" accept=".json,application/json" data-imp="backup"></label></div>
 <form data-f="password" class="card pad stack"><h2>마스터 비밀번호 ${S.pw ? '바꾸기' : '추가 (선택)'}</h2>
-<p class="muted">정해 두면 새 폰이나 백업 파일을 복구 키 대신 비밀번호로도 열 수 있습니다.</p>
+<p class="muted">정해 두면 백업 파일을 비밀번호로도 열 수 있습니다.</p>
 <label>새 비밀번호 (10자 이상)<input name="pw" type="password" minlength="10" required autocomplete="new-password"></label>
 <label>한 번 더<input name="pw2" type="password" minlength="10" required autocomplete="new-password"></label>
 <button class="ghost">저장</button></form>
@@ -314,6 +329,7 @@ function render() {
   if (ui.bundle) h = vBundle();
   else if (!S && ui.view === 'openBundle') h = vOpenBundle();
   else if (S && ui.view === 'pinSetup') h = vPinSetup();
+  else if (S && ui.view === 'bioOffer') h = vBioOffer();
   else if (ui.newRk) h = vRk();
   else if (!blob) h = vWelcome();
   else if (!S) h = vLock();
@@ -344,11 +360,12 @@ const actions = {
   copyOut: () => copy(ui.out.code),
   closeOut: () => { ui.out = null; render(); },
   closeBundle: () => { ui.bundle = null; ui.view = 'home'; render(); },
-  rkDone: () => { ui.newRk = null; go('home'); },
+  rkDone: () => { ui.newRk = null; go('settings'); },
+  async newRk() { ui.newRk = await V.addRecovery(S); await save(); render(); },
   // 금고는 간편 암호를 다 정한 뒤에야 저장한다. 그 전에 그만두면 아무것도 남지 않는다.
-  async start() { const r = await V.createVault(); S = r.session; ui.newRk = r.recoveryKey; go('pinSetup'); },
+  async start() { S = (await V.createVault()).session; go('pinSetup'); },
   cancelStart: () => lock(),
-  pinLater: () => { quick.asked = true; saveQuick(); go('home'); },
+  pinLater: () => { quick.asked = true; saveQuick(); go(quick.pin ? 'settings' : 'home'); },
   lockTo: (id) => { ui.lockMode = id; ui.pin = ''; render(); },
   async key(id) {
     if (ui.pinBusy) return;
@@ -359,8 +376,9 @@ const actions = {
     try { await (S ? pinSetupDone(pin) : pinUnlock(pin)); } finally { ui.pinBusy = false; }
   },
   async bioUnlock() {
-    try { S = await V.openWith(blob, await V.keyUnwrap(quick.bio.box, await prfGet())); go('home'); }
-    catch { toast('생체 인증으로 열지 못했어요. 다른 방법으로 열어 주세요'); }
+    try { S = await V.openWith(blob, await V.keyUnwrap(blob.bio.box, await prfGet())); }
+    catch { return toast('생체 인증으로 열지 못했어요. 다시 시도해 주세요'); }
+    await afterUnlock();
   },
   async bioOn() {
     const salt = rand(32);
@@ -373,21 +391,18 @@ const actions = {
       } });
       const ext = c.getClientExtensionResults().prf;
       if (!ext?.enabled && !ext?.results?.first) return toast('이 기기·브라우저는 생체 인증으로 열기를 지원하지 않습니다');
-      quick.bio = { id: b64(c.rawId), salt: b64(salt) };
-      // 등록할 때 열쇠를 바로 주지 않는 기기는 한 번 더 인증해서 받는다.
+      // 등록할 때 열쇠를 바로 주지 않는 기기는 한 번 더 인증해서 받는다. 그때 prfGet이 blob.bio를 읽으므로 먼저 적어 둔다.
+      blob = { ...blob, bio: { id: b64(c.rawId), salt: b64(salt) } };
       const secret = ext.results?.first ? new Uint8Array(ext.results.first) : await prfGet();
-      quick.bio.box = await V.keyWrap(S.dekRaw, secret);
-      saveQuick(); toast('이제 Face ID·지문으로 열 수 있습니다');
-    } catch (e) { console.warn(e); delete quick.bio; toast('생체 인증을 켜지 못했어요'); }
+      S.bio = { ...blob.bio, box: await V.keyWrap(S.dekRaw, secret) };
+      await save(); toast('이제 Face ID·지문으로 열 수 있습니다');
+    } catch (e) { console.warn(e); S.bio = null; await save(); toast('생체 인증을 켜지 못했어요'); }
+    if (ui.view === 'bioOffer') return go('home');
     render();
   },
-  bioOff() {
-    if (!S.pw && !quick.pin) return toast('Face ID를 끄려면 먼저 간편 암호나 마스터 비밀번호를 설정해 주세요');
-    delete quick.bio; saveQuick(); render();
-  },
-  pinOff() {
-    if (!S.pw && !quick.bio) return toast('간편 암호를 끄려면 먼저 Face ID나 마스터 비밀번호를 설정해 주세요');
-    delete quick.pin; saveQuick(); render();
+  async bioOff() {
+    if (!quick.pin && !S.pw && !S.rk) return toast('Face ID를 끄려면 먼저 간편 암호를 정해 주세요');
+    S.bio = null; await save(); render();
   },
   lock,
   gen: () => { document.querySelector('[name=pass]').value = V.genPassword(); },
@@ -412,7 +427,10 @@ const actions = {
   sharedBundle: () => bundleFor(S.data.items.filter((i) => i.shared), '가족'),
   async easyOn() { ui.q = ''; S.data.settings.easy = true; await save(); go('vault'); },
   async easyOff() { ui.q = ''; S.data.settings.easy = false; await save(); go('home'); },
-  backup: () => download(`가족금고-백업-${new Date().toISOString().slice(0, 10)}.json`, blob),
+  backup() {
+    if (!S.bio && !S.pw && !S.rk) return toast('백업을 열 열쇠가 없습니다. 먼저 Face ID를 켜거나 복구 키를 만들어 주세요');
+    download(`가족금고-백업-${new Date().toISOString().slice(0, 10)}.json`, blob);
+  },
   wipe() {
     if (!confirm('이 기기의 금고를 완전히 삭제합니다. 백업이 없으면 되찾을 수 없습니다. 계속할까요?')) return;
     localStorage.removeItem(KEY); blob = null; clearQuick(); lock();
@@ -428,8 +446,7 @@ const samePw = (fd) => {
 const forms = {
   async unlock(fd) {
     try { S = await V.unlock(blob, fd.get('secret'), ui.lockMode === 'rk'); } catch { return toast('맞지 않습니다. 다시 확인해 주세요'); }
-    if (ui.lockMode === 'rk') toast('복구 키로 열었습니다. 새 간편 암호를 정해 주세요');
-    go(quick.pin || (S.pw && quick.asked) ? 'home' : 'pinSetup');
+    await afterUnlock();
   },
   async bundleOpen(fd) {
     try { ui.bundle = await V.openBundle(JSON.parse(await fd.get('file').text()), fd.get('code')); render(); }
@@ -462,7 +479,7 @@ async function importFile(kind, file) {
       S.data.items.push(...items); await save(); toast(`${items.length}개를 가져왔어요`); return go('vault');
     }
     const b = JSON.parse(await file.text());
-    if (b?.v !== 1 || !b.rk || !b.data) throw new Error('백업 파일이 아닙니다');
+    if (b?.v !== 1 || !b.data || !(b.bio || b.pw || b.rk)) throw new Error('백업 파일이 아닙니다');
     if (blob && !confirm('지금 금고를 이 백업으로 바꿉니다. 계속할까요?')) return;
     localStorage.setItem(KEY, JSON.stringify(b)); blob = b; clearQuick(); lock();
   } catch (e) { toast('가져오지 못했어요: ' + e.message); }
