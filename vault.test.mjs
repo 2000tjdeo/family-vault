@@ -58,6 +58,11 @@ const ko = V.csvToItems('이름,계정,비밀번호,메모,태그,생성됨,확�
 assert.deepEqual([ko[0].name, ko[0].user, ko[0].pass, ko[0].note], ['은행', 'me', 'pw1', '메모1\n태그: 금융\n생성됨: 2024-01-01']);
 assert.equal(ko[1].note, '생성됨: 2024-02-02\n확인필요: 예\n다른후보: pw-old');
 
+const cd = V.cleanData({ items: [{ id: 'a', name: 7, methods: 'x', recipientIds: ['r', 1], shared: 1 }], recipients: [{ id: 'r', name: '배우자' }], settings: { days: '60' } });
+assert.deepEqual([cd.items[0].name, cd.items[0].methods, cd.items[0].recipientIds, cd.items[0].shared, cd.settings.days], ['7', [], ['r', '1'], true, 60]);
+assert.throws(() => V.cleanData({ items: 'no' }), /금고 내용/);
+assert.throws(() => V.cleanData(null), /금고 내용/);
+
 const pw = V.genPassword(24);
 assert.equal(pw.length, 24);
 assert.notEqual(pw, V.genPassword(24));

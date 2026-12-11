@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 8; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 9; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const CATS = ['금융', '포털·메일', '쇼핑', '구독', '통신', '집', '기타'];
 const METHODS = ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'];
@@ -18,10 +18,30 @@ const PKEY = 'family-vault-pending';
 { const m = location.hash.match(/^#import=(.+)$/);
   if (m) { sessionStorage.setItem(PKEY, m[1]); history.replaceState(null, '', location.pathname); } }
 const pending = () => sessionStorage.getItem(PKEY);
+// 아이폰은 사파리 탭과 홈 화면 앱의 저장 공간이 따로다. 한쪽에서 금고 내용을 복사해 다른 쪽에 붙여넣어 옮긴다.
+// ponytail: 옮기는 동안 내용이 이 폰의 클립보드에 잠기지 않은 채로 잠깐 놓인다. 붙여넣은 뒤 바로 비운다.
+const MOVE = 'FV1:';
+const b64u = { enc: (t) => btoa(String.fromCharCode(...new TextEncoder().encode(t))), dec: (b) => new TextDecoder().decode(Uint8Array.from(atob(b), (c) => c.charCodeAt(0))) };
+async function moveInData(p) {
+  const d = V.cleanData(JSON.parse(b64u.dec(p.slice(MOVE.length))));
+  const empty = !S.data.items.length && !S.data.recipients.length;
+  const add = (to, from) => { const have = new Set(to.map((x) => x.id)); const fresh = from.filter((x) => !have.has(x.id)); to.push(...fresh); return fresh.length; };
+  const n = add(S.data.items, d.items); add(S.data.recipients, d.recipients);
+  if (empty) Object.assign(S.data.settings, { days: d.settings.days, message: d.settings.message });
+  await save(); navigator.clipboard?.writeText('').catch(() => {});
+  toast(n ? `${n}개를 옮겨 왔어요` : '이미 모두 들어 있습니다'); go('vault');
+  return true;
+}
+function acceptMove(text) {
+  text = String(text || '').trim();
+  if (!text.startsWith(MOVE)) return toast('옮길 금고 내용이 아닙니다. 사파리에서 “홈 화면 앱으로 옮기기”를 먼저 눌러 주세요'), false;
+  sessionStorage.setItem(PKEY, text); return true;
+}
 async function flushPending() {
   const p = pending(); if (!p || !S) return false;
   sessionStorage.removeItem(PKEY);
   try {
+    if (p.startsWith(MOVE)) return await moveInData(p);
     const bytes = Uint8Array.from(atob(p.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
     await importCsv(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
     return true;
@@ -149,8 +169,9 @@ const vWelcome = () => `<main class="hero">
 <svg role="img" aria-label="가족 금고" width="64" height="64" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="16" fill="#fff"/><circle cx="32" cy="27" r="8" fill="#0B2E2C"/><path d="M28 30h8l3 16H25z" fill="#0B2E2C"/></svg>
 <h1>내가 없을 때도<br>가족이 곤란하지 않게</h1>
 <p>계정과 비밀번호를 이 기기에 잠가 두고, 필요한 가족에게만 꾸러미로 넘겨줍니다. 서버로 보내는 것은 없습니다.</p>
-${pending() ? '<p class="note">Mac에서 보낸 항목이 기다리고 있습니다. 금고를 만들면 바로 들어갑니다.</p>' : ''}
+${pending() ? '<p class="note">가져올 항목이 기다리고 있습니다. 아래 “시작하기”로 숫자 암호를 정하면 바로 들어갑니다.</p>' : ''}
 <button class="white" data-a="start">시작하기</button>
+${pending() ? '' : '<button class="link" data-a="moveIn">사파리에서 옮겨 온 금고 붙여넣기</button>'}
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>
 <label class="link filelabel">백업 파일에서 되살리기<input type="file" accept=".json,application/json" data-imp="backup"></label>
 ${VER}</main>`;
@@ -199,7 +220,7 @@ ${m !== 'pin' && quick.pin ? '<button class="link" data-a="lockTo" data-id="pin"
 ${m !== 'pw' && blob.pw ? '<button class="link" data-a="lockTo" data-id="pw">마스터 비밀번호로 열기</button>' : ''}
 ${m !== 'rk' && blob.rk ? '<button class="link" data-a="lockTo" data-id="rk">복구 키로 열기</button>' : ''}
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>${VER}`;
-  if (m === 'pin') return pinpad('간편 암호 입력', pending() ? '금고를 열면 Mac에서 보낸 항목이 들어갑니다.' : '', links);
+  if (m === 'pin') return pinpad('간편 암호 입력', pending() ? '금고를 열면 가져올 항목이 들어갑니다.' : '', links);
   if (m === 'none') return `<main class="hero">${LOGO}<h1>금고 열기</h1>${links}</main>`;
   return `<main class="hero">${LOGO}<h1>금고 열기</h1>
 <form data-f="unlock" class="card stack">
@@ -325,6 +346,8 @@ ${bioOk() ? `<div class="card list"><button class="row" data-a="${S.bio ? 'bioOf
 <button class="row" data-a="newRk"><span class="grow"><b>복구 키 ${S.rk ? '새로 만들기' : '만들기'} (선택)</b><small>Face ID 없이 백업 파일을 열 때 쓰는 비상 열쇠</small></span><span class="tag">${S.rk ? '있음' : '없음'}</span></button></div>
 <h2>가져오기·내보내기</h2>
 <div class="card list"><label class="row filelabel"><span class="grow"><b>CSV에서 가져오기</b><small>크롬 등에서 내보낸 파일이나 이름·계정·비밀번호 열이 있는 표</small></span><input type="file" accept=".csv,text/csv" data-imp="csv"></label>
+<button class="row" data-a="moveOut"><span class="grow"><b>홈 화면 앱으로 옮기기</b><small>이 금고 내용을 복사합니다. 홈 화면의 가족 금고에서 붙여넣으세요</small></span></button>
+<button class="row" data-a="moveIn"><span class="grow"><b>옮겨 온 금고 붙여넣기</b><small>사파리에서 복사한 금고 내용을 여기에 넣습니다</small></span></button>
 <button class="row" data-a="pasteCsv"><span class="grow"><b>복사한 표 붙여넣기</b><small>Mac에서 복사한 CSV 내용을 파일 없이 바로 넣습니다</small></span></button>
 <button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. 같은 Apple 계정의 Face ID나 복구 키로 엽니다</small></span></button>
 <label class="row filelabel"><span class="grow"><b>백업 파일 불러오기</b><small>지금 금고를 백업 내용으로 바꿉니다</small></span><input type="file" accept=".json,application/json" data-imp="backup"></label></div>
@@ -425,6 +448,19 @@ const actions = {
   async bioOff() {
     if (!quick.pin && !S.pw && !S.rk) return toast('Face ID를 끄려면 먼저 간편 암호를 정해 주세요');
     S.bio = null; await save(); render();
+  },
+  // 사파리는 누른 직후에만 복사를 허용하므로, 기다리는 작업 없이 바로 클립보드에 쓴다.
+  moveOut() {
+    const text = MOVE + b64u.enc(JSON.stringify(S.data));
+    return navigator.clipboard.writeText(text).then(
+      () => toast('복사했습니다. 홈 화면의 가족 금고를 열고 “옮겨 온 금고 붙여넣기”를 누르세요'),
+      () => toast('복사하지 못했어요'));
+  },
+  async moveIn() {
+    let text = '';
+    try { text = await navigator.clipboard.readText(); } catch { return toast('붙여넣기를 허용해 주세요'); }
+    if (!acceptMove(text)) return;
+    if (S) await flushPending(); else render();
   },
   async pasteCsv() {
     let text = '';

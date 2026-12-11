@@ -37,6 +37,21 @@ export const emptyData = () => ({
   items: [], recipients: [],
   settings: { days: 90, lastCheckin: Date.now(), easy: false, message: '' },
 });
+// 밖에서 들어온 금고 내용(옮겨 붙여넣기)을 앱이 기대하는 모양으로 맞춘다. 모양이 아니면 예외.
+export function cleanData(d) {
+  if (!d || !Array.isArray(d.items)) throw new Error('금고 내용이 아닙니다');
+  const str = (v) => (v == null ? '' : String(v)), list = (v) => (Array.isArray(v) ? v.map(str) : []);
+  const base = emptyData();
+  return {
+    items: d.items.map((i) => newItem({
+      id: str(i.id) || crypto.randomUUID(), name: str(i.name) || '이름 없음', cat: str(i.cat) || '기타', url: str(i.url), user: str(i.user),
+      pass: str(i.pass), methods: list(i.methods), certExpiry: str(i.certExpiry), recipientIds: list(i.recipientIds),
+      shared: !!i.shared, note: str(i.note), updated: Number(i.updated) || Date.now(),
+    })),
+    recipients: (Array.isArray(d.recipients) ? d.recipients : []).map((r) => ({ id: str(r.id), name: str(r.name), contact: str(r.contact) })),
+    settings: { ...base.settings, days: Number(d.settings?.days) || 90, message: str(d.settings?.message) },
+  };
+}
 export const newItem = (f = {}) => ({
   id: crypto.randomUUID(), name: '', cat: '기타', url: '', user: '', pass: '', methods: [],
   certExpiry: '', recipientIds: [], shared: false, note: '', updated: Date.now(), ...f,
