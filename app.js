@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 9; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 10; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const CATS = ['금융', '포털·메일', '쇼핑', '구독', '통신', '집', '기타'];
 const METHODS = ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'];
@@ -188,10 +188,11 @@ const vRk = () => `<main>
 
 const LOGO = '<svg role="img" aria-label="가족 금고" width="64" height="64" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="16" fill="#fff"/><circle cx="32" cy="27" r="8" fill="#0B2E2C"/><path d="M28 30h8l3 16H25z" fill="#0B2E2C"/></svg>';
 // 아이폰 잠금 화면처럼 앱이 직접 그리는 숫자판. 기기 키보드에 기대지 않으므로 어디서나 같은 모양이다.
-const pinpad = (title, sub, links) => `<main class="hero pinpad">${LOGO}<h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}
+// 12번째 칸: 잠금 화면에서 Face ID가 켜져 있으면 Face ID, 아니면 '모두 지움'.
+const pinpad = (title, sub, links, bio = false) => `<main class="hero pinpad">${LOGO}<h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}
 <div class="dots6" role="img" aria-label="숫자 6자리 입력">${'<span></span>'.repeat(6)}</div>
 <div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-a="key" data-id="${n}">${n}</button>`).join('')}
-<span></span><button data-a="key" data-id="0">0</button><button data-a="key" data-id="del" aria-label="지우기">←</button></div>${links}</main>`;
+${bio ? '<button class="word" data-a="bioUnlock">Face ID</button>' : '<button class="word" data-a="key" data-id="clr">모두<br>지움</button>'}<button data-a="key" data-id="0">0</button><button data-a="key" data-id="del" aria-label="지우기">←</button></div>${links}</main>`;
 const vPinSetup = () => pinpad(ui.pinFirst ? '한 번 더 눌러 주세요' : '간편 암호 정하기',
   ui.pinFirst ? '' : '숫자 6자리로 금고를 엽니다. 잊지 않을 번호로 정해 주세요.',
   // 다른 열쇠가 하나도 없으면 간편 암호가 유일한 열쇠라서 건너뛸 수 없다.
@@ -215,12 +216,12 @@ async function pinSetupDone(pin) {
 }
 const vLock = () => {
   const m = ui.lockMode;
-  const links = `${blob.bio ? '<button class="white" data-a="bioUnlock">Face ID·지문으로 열기</button>' : ''}
+  const links = `${blob.bio && m !== 'pin' ? '<button class="white" data-a="bioUnlock">Face ID·지문으로 열기</button>' : ''}
 ${m !== 'pin' && quick.pin ? '<button class="link" data-a="lockTo" data-id="pin">간편 암호로 열기</button>' : ''}
 ${m !== 'pw' && blob.pw ? '<button class="link" data-a="lockTo" data-id="pw">마스터 비밀번호로 열기</button>' : ''}
 ${m !== 'rk' && blob.rk ? '<button class="link" data-a="lockTo" data-id="rk">복구 키로 열기</button>' : ''}
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>${VER}`;
-  if (m === 'pin') return pinpad('간편 암호 입력', pending() ? '금고를 열면 가져올 항목이 들어갑니다.' : '', links);
+  if (m === 'pin') return pinpad('간편 암호 입력', pending() ? '금고를 열면 가져올 항목이 들어갑니다.' : '', links, !!blob.bio);
   if (m === 'none') return `<main class="hero">${LOGO}<h1>금고 열기</h1>${links}</main>`;
   return `<main class="hero">${LOGO}<h1>금고 열기</h1>
 <form data-f="unlock" class="card stack">
@@ -414,7 +415,7 @@ const actions = {
   lockTo: (id) => { ui.lockMode = id; ui.pin = ''; render(); },
   async key(id) {
     if (ui.pinBusy) return;
-    if (id === 'del') ui.pin = ui.pin.slice(0, -1); else if (ui.pin.length < 6) ui.pin += id;
+    if (id === 'clr') ui.pin = ''; else if (id === 'del') ui.pin = ui.pin.slice(0, -1); else if (ui.pin.length < 6) ui.pin += id;
     paintDots();
     if (ui.pin.length < 6) return;
     const pin = ui.pin; ui.pin = ''; ui.pinBusy = true;

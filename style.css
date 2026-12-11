@@ -126,3 +126,4 @@ footer { justify-content: center; }
 .hero > button.white { width: 100%; }
 .pinpad p { font-size: 0.875em; max-width: 300px; }
 .ver { text-align: center; opacity: 0.7; margin-top: auto; }
+.keys button.word { font-size: 0.875rem; font-weight: 700; line-height: 1.2; }
