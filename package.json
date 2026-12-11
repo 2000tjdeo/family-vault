@@ -1,0 +1,16 @@
+{
+  "name": "family-vault",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node vault.test.mjs",
+    "www": "rm -rf www && mkdir www && cp index.html style.css boot.js app.js vault.js manifest.json icon.svg sw.js www/",
+    "ios": "npm run www && cap sync ios"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/ios": "^8.6.3"
+  }
+}

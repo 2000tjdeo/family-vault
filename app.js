@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 11; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 12; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const $app = document.getElementById('app'), $toast = document.getElementById('toast');
 // 가져온 CSV 등 외부 값이 화면에 들어가므로 모든 출력은 esc()를 거친다.
@@ -10,6 +10,17 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // ponytail: 저장은 localStorage 한 칸(약 5MB). 문서·사진 첨부를 넣게 되면 IndexedDB로 옮긴다.
 let blob = (() => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } })();
 let S = null; // 열린 금고. 잠그면 null.
+// 스토어 앱(Capacitor) 안에서 돌 때는 저장·Face ID·파일 내보내기를 iOS 기본 기능으로 한다 (ios/App/App/AppDelegate.swift).
+// 웹뷰의 localStorage는 iOS가 지울 수 있어서, 앱에서는 앱 전용 파일과 키체인이 원본이다.
+const NATIVE = !!window.Capacitor?.isNativePlatform?.();
+// 네이티브 쪽이 답하지 않으면 영원히 기다리지 않고 오류로 알린다 (Face ID 창·공유 시트는 사람이 닫을 때까지 기다린다).
+const N = (method, opts = {}) => Promise.race([
+  window.Capacitor.nativePromise('VaultNative', method, opts).then((r) => r || {}),
+  new Promise((_, rej) => ['bioGet', 'share'].includes(method) || setTimeout(() => rej(new Error('앱 기능이 응답하지 않습니다 (' + method + ')')), 5000)),
+]);
+const parse = (t) => { try { return JSON.parse(t); } catch { return null; } };
+if (NATIVE) blob = parse((await N('fileGet', { key: 'blob' })).value);
+const nativeBio = NATIVE && !!(await N('bioAvailable')).value;
 // 주소 끝의 #import=…(gzip+base64 CSV)로 들어온 항목. '#' 뒤는 서버로 전송되지 않는다.
 // 금고를 열 때까지 이 탭에만 잠깐 두고, 주소창에서는 바로 지운다.
 const PKEY = 'family-vault-pending';
@@ -48,9 +59,11 @@ async function flushPending() {
 }
 // 이 기기에서만 쓰는 간편 암호 포장. 금고 백업(blob)과 따로 둔다.
 const QKEY = 'family-vault-quick';
-let quick = (() => { try { return JSON.parse(localStorage.getItem(QKEY)) || {}; } catch { return {}; } })();
-const saveQuick = () => localStorage.setItem(QKEY, JSON.stringify(quick));
-const clearQuick = () => { quick = {}; localStorage.removeItem(QKEY); };
+let quick = parse(NATIVE ? (await N('fileGet', { key: 'quick' })).value : localStorage.getItem(QKEY)) || {};
+// 부르는 쪽이 기다리지 않아도 되게 앱 파일 쓰기는 뒤에서 한다. 실패하면 알려 준다.
+const saveQuick = () => (NATIVE ? N('fileSet', { key: 'quick', value: JSON.stringify(quick) }).catch(() => toast('설정을 저장하지 못했어요'))
+  : localStorage.setItem(QKEY, JSON.stringify(quick)));
+const clearQuick = () => { quick = {}; if (NATIVE) N('fileRemove', { key: 'quick' }).catch(() => {}); else localStorage.removeItem(QKEY); };
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
@@ -64,13 +77,20 @@ const idb = () => new Promise((res, rej) => {
   r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
 });
 async function deviceKey(create = false) {
+  if (NATIVE) {
+    let v = (await N('secretGet')).value;
+    if (!v && create) { v = b64(rand(32)); await N('secretSet', { value: v }); }
+    return v ? crypto.subtle.importKey('raw', unb64(v), 'AES-GCM', false, ['encrypt', 'decrypt']) : undefined;
+  }
   const db = await idb();
   const done = (req) => new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
   let k = await done(db.transaction('k').objectStore('k').get('device'));
   if (!k && create) { k = await V.newDeviceKey(); await done(db.transaction('k', 'readwrite').objectStore('k').put(k, 'device')); }
   return k;
 }
-const bioOk = () => !!window.PublicKeyCredential && !!navigator.credentials;
+const bioOk = () => (NATIVE ? nativeBio : !!window.PublicKeyCredential && !!navigator.credentials);
+// 금고에 저장된 생체 열쇠를 이 환경에서 쓸 수 있는가 (앱의 Face ID 열쇠는 그 폰에만 있다).
+const bioHere = () => !!blob?.bio && !!blob.bio.native === NATIVE;
 async function prfGet() {
   const c = await navigator.credentials.get({ publicKey: {
     challenge: rand(32), allowCredentials: [{ type: 'public-key', id: unb64(blob.bio.id) }], userVerification: 'required',
@@ -108,7 +128,10 @@ function toast(m) {
   $toast.textContent = m; $toast.hidden = false;
   clearTimeout(toastT); toastT = setTimeout(() => { $toast.hidden = true; }, 2600);
 }
-async function save() { blob = await V.toBlob(S); localStorage.setItem(KEY, JSON.stringify(blob)); }
+async function save() {
+  blob = await V.toBlob(S);
+  if (NATIVE) await N('fileSet', { key: 'blob', value: JSON.stringify(blob) }); else localStorage.setItem(KEY, JSON.stringify(blob));
+}
 function lock() {
   S = null;
   Object.assign(ui, { view: 'home', id: null, q: '', show: false, out: null, lockMode: firstMode(), pin: '', newRk: null });
@@ -118,6 +141,7 @@ let idleT;
 // 복구 키를 보여 주는 동안에는 잠그지 않는다. 그 화면은 한 번뿐이다.
 function idle() { clearTimeout(idleT); if (S) idleT = setTimeout(() => (ui.newRk ? idle() : lock()), (S.data.settings.lockMin || 5) * 60e3); }
 function download(name, obj) {
+  if (NATIVE) return N('share', { name, text: JSON.stringify(obj) }).catch(() => toast('내보내지 못했어요'));
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: 'application/json' }));
   a.download = name; a.click();
@@ -223,12 +247,12 @@ async function pinSetupDone(pin) {
 }
 const vLock = () => {
   const m = ui.lockMode;
-  const links = `${blob.bio && m !== 'pin' ? '<button class="white" data-a="bioUnlock">Face ID·지문으로 열기</button>' : ''}
+  const links = `${bioHere() && m !== 'pin' ? '<button class="white" data-a="bioUnlock">Face ID·지문으로 열기</button>' : ''}
 ${m !== 'pin' && quick.pin ? '<button class="link" data-a="lockTo" data-id="pin">간편 암호로 열기</button>' : ''}
 ${m !== 'pw' && blob.pw ? '<button class="link" data-a="lockTo" data-id="pw">마스터 비밀번호로 열기</button>' : ''}
 ${m !== 'rk' && blob.rk ? '<button class="link" data-a="lockTo" data-id="rk">복구 키로 열기</button>' : ''}
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>${VER}`;
-  if (m === 'pin') return pinpad('간편 암호 입력', pending() ? '금고를 열면 가져올 항목이 들어갑니다.' : '', links, !!blob.bio);
+  if (m === 'pin') return pinpad('간편 암호 입력', pending() ? '금고를 열면 가져올 항목이 들어갑니다.' : '', links, bioHere());
   if (m === 'none') return `<main class="hero">${LOGO}<h1>금고 열기</h1>${links}</main>`;
   return `<main class="hero">${LOGO}<h1>금고 열기</h1>
 <form data-f="unlock" class="card stack">
@@ -375,7 +399,7 @@ ${outPanel()}
 <button class="row" data-a="moveIn"><span class="grow"><b>옮겨 온 금고 붙여넣기</b><small>사파리에서 복사한 금고 내용을 여기에 넣습니다</small></span></button></div>
 
 <h2>내보내기와 백업</h2>
-<div class="card list"><button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. 같은 Apple 계정의 Face ID나 복구 키로 엽니다</small></span></button>
+<div class="card list"><button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. ${NATIVE ? '복구 키나 마스터 비밀번호로 엽니다' : '같은 Apple 계정의 Face ID나 복구 키로 엽니다'}</small></span></button>
 <label class="row filelabel"><span class="grow"><b>백업 파일 불러오기</b><small>지금 금고를 백업 내용으로 바꿉니다</small></span><input type="file" accept=".json,application/json" data-imp="backup"></label>
 <button class="row" data-a="moveOut"><span class="grow"><b>홈 화면 앱으로 옮기기</b><small>이 금고 내용을 복사합니다. 홈 화면의 가족 금고에서 붙여넣으세요</small></span></button></div>
 
@@ -456,13 +480,20 @@ const actions = {
     try { await (S ? pinSetupDone(pin) : pinUnlock(pin)); } finally { ui.pinBusy = false; }
   },
   async bioUnlock() {
-    try { S = await V.openWith(blob, await V.keyUnwrap(blob.bio.box, await prfGet())); }
+    try { S = await V.openWith(blob, await V.keyUnwrap(blob.bio.box, NATIVE ? unb64((await N('bioGet')).value) : await prfGet())); }
     catch { return toast('생체 인증으로 열지 못했어요. 다시 시도해 주세요'); }
     await afterUnlock();
   },
   async bioOn() {
     const salt = rand(32);
     try {
+      if (NATIVE) {
+        const secret = rand(32);
+        await N('bioSet', { value: b64(secret) });
+        S.bio = { native: true, box: await V.keyWrap(S.dekRaw, secret) };
+        await save(); toast('이제 Face ID·지문으로 열 수 있습니다');
+        return ui.view === 'bioOffer' ? go('home') : render();
+      }
       const c = await navigator.credentials.create({ publicKey: {
         challenge: rand(32), rp: { name: '가족 금고' }, user: { id: rand(16), name: '가족 금고', displayName: '가족 금고' },
         pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
@@ -482,6 +513,7 @@ const actions = {
   },
   async bioOff() {
     if (!quick.pin && !S.pw && !S.rk) return toast('Face ID를 끄려면 먼저 간편 암호를 정해 주세요');
+    if (NATIVE) await N('bioClear');
     S.bio = null; await save(); render();
   },
   // 사파리는 누른 직후에만 복사를 허용하므로, 기다리는 작업 없이 바로 클립보드에 쓴다.
@@ -530,12 +562,14 @@ const actions = {
   async easyOn() { ui.q = ''; S.data.settings.easy = true; await save(); go('vault'); },
   async easyOff() { ui.q = ''; S.data.settings.easy = false; await save(); go('home'); },
   backup() {
-    if (!S.bio && !S.pw && !S.rk) return toast('백업을 열 열쇠가 없습니다. 먼저 Face ID를 켜거나 복구 키를 만들어 주세요');
+    // 앱의 Face ID 열쇠는 이 폰 밖으로 나가지 않으므로, 앱에서 만든 백업은 복구 키나 마스터 비밀번호가 있어야 열린다.
+    if (!(S.bio && !S.bio.native) && !S.pw && !S.rk) return toast(NATIVE ? '백업을 열 열쇠가 없습니다. 먼저 설정의 고급에서 복구 키를 만들어 주세요' : '백업을 열 열쇠가 없습니다. 먼저 Face ID를 켜거나 복구 키를 만들어 주세요');
     download(`가족금고-백업-${new Date().toISOString().slice(0, 10)}.json`, blob);
   },
   wipe() {
     if (!confirm('이 기기의 금고를 완전히 삭제합니다. 백업이 없으면 되찾을 수 없습니다. 계속할까요?')) return;
-    localStorage.removeItem(KEY); blob = null; clearQuick(); lock();
+    if (NATIVE) { N('fileRemove', { key: 'blob' }).catch(() => {}); N('bioClear').catch(() => {}); } else localStorage.removeItem(KEY);
+    blob = null; clearQuick(); lock();
   },
 };
 
@@ -606,7 +640,8 @@ async function importFile(kind, file) {
     const b = JSON.parse(await file.text());
     if (b?.v !== 1 || !b.data || !(b.bio || b.pw || b.rk)) throw new Error('백업 파일이 아닙니다');
     if (blob && !confirm('지금 금고를 이 백업으로 바꿉니다. 계속할까요?')) return;
-    localStorage.setItem(KEY, JSON.stringify(b)); blob = b; clearQuick(); lock();
+    if (NATIVE) await N('fileSet', { key: 'blob', value: JSON.stringify(b) }); else localStorage.setItem(KEY, JSON.stringify(b));
+    blob = b; clearQuick(); lock();
   } catch (e) { toast('가져오지 못했어요: ' + e.message); }
 }
 

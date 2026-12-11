@@ -159,3 +159,7 @@ main.hero { justify-content: flex-start; }
 .filelabel { position: relative; }
 .filelabel input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
 .filelabel:focus-within { outline: 3px solid var(--deep); outline-offset: 2px; }
+/* 노치·홈 막대 영역을 피한다 (스토어 앱과 홈 화면 앱) */
+main { padding-top: calc(24px + env(safe-area-inset-top)); }
+main.hero { padding-top: calc(48px + env(safe-area-inset-top)); }
+@media (min-height: 760px) { main.hero.pinpad { padding-top: calc(72px + env(safe-area-inset-top)); } }
