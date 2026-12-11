@@ -85,7 +85,7 @@ async function copy(text) {
   } catch { toast('복사하지 못했어요'); }
 }
 const item = () => S.data.items.find((i) => i.id === ui.id);
-const go = (view, id = null) => { Object.assign(ui, { view, id, show: false }); render(); };
+const go = (view, id = null) => { Object.assign(ui, { view, id, show: false, pin: '', pinFirst: '' }); render(); };
 
 const ICON = {
   home: '<path d="M4 11l8-7 8 7v9H4z"/>',
@@ -142,6 +142,23 @@ const vRk = () => `<main>
 </main>`;
 
 const LOGO = '<svg role="img" aria-label="가족 금고" width="64" height="64" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="16" fill="#fff"/><circle cx="32" cy="27" r="8" fill="#0B2E2C"/><path d="M28 30h8l3 16H25z" fill="#0B2E2C"/></svg>';
+// 아이폰 잠금 화면처럼 앱이 직접 그리는 숫자판. 기기 키보드에 기대지 않으므로 어디서나 같은 모양이다.
+const pinpad = (title, sub, links) => `<main class="hero pinpad">${LOGO}<h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}
+<div class="dots6" role="img" aria-label="숫자 6자리 입력">${'<span></span>'.repeat(6)}</div>
+<div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-a="key" data-id="${n}">${n}</button>`).join('')}
+<span></span><button data-a="key" data-id="0">0</button><button data-a="key" data-id="del" aria-label="지우기">←</button></div>${links}</main>`;
+const vPinSetup = () => pinpad(ui.pinFirst ? '한 번 더 눌러 주세요' : '간편 암호 정하기',
+  ui.pinFirst ? '' : '다음부터 숫자 6자리로 금고를 엽니다. 이 기기에서만 통하고, 5번 틀리면 마스터 비밀번호가 필요합니다.',
+  '<button class="link" data-a="go" data-id="home">나중에 하기</button>');
+async function pinSetupDone(pin) {
+  if (!ui.pinFirst) {
+    if (/^(.)\1{5}$/.test(pin) || '01234567890'.includes(pin) || '09876543210'.includes(pin)) return toast('너무 쉬운 번호입니다. 다른 번호로 정해 주세요'), paintDots();
+    ui.pinFirst = pin; return render();
+  }
+  if (pin !== ui.pinFirst) { ui.pinFirst = ''; toast('두 번호가 서로 다릅니다. 처음부터 다시 정해 주세요'); return render(); }
+  quick.pin = { box: await V.pinWrap(S.dekRaw, pin, await deviceKey(true)), tries: 0 };
+  saveQuick(); toast('간편 암호를 켰습니다'); go('home');
+}
 const vLock = () => {
   const m = ui.lockMode;
   const links = `${quick.bio ? '<button class="white" data-a="bioUnlock">Face ID·지문으로 열기</button>' : ''}
@@ -149,10 +166,7 @@ ${m !== 'pin' && quick.pin ? '<button class="link" data-a="lockTo" data-id="pin"
 ${m !== 'pw' ? '<button class="link" data-a="lockTo" data-id="pw">마스터 비밀번호로 열기</button>' : ''}
 ${m !== 'rk' ? '<button class="link" data-a="lockTo" data-id="rk">비밀번호를 잊었어요 (복구 키로 열기)</button>' : ''}
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>`;
-  if (m === 'pin') return `<main class="hero pinpad">${LOGO}<h1>간편 암호 입력</h1>
-<div class="dots6" role="img" aria-label="숫자 6자리 입력">${'<span></span>'.repeat(6)}</div>
-<div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-a="key" data-id="${n}">${n}</button>`).join('')}
-<span></span><button data-a="key" data-id="0">0</button><button data-a="key" data-id="del" aria-label="지우기">←</button></div>${links}</main>`;
+  if (m === 'pin') return pinpad('간편 암호 입력', '', links);
   return `<main class="hero">${LOGO}<h1>금고 열기</h1>
 <form data-f="unlock" class="card stack">
 <label>${m === 'rk' ? '복구 키' : '마스터 비밀번호'}
@@ -273,11 +287,7 @@ ${outPanel()}
 <h2>이 기기에서 빠르게 열기</h2>
 ${bioOk() ? `<div class="card list"><button class="row" data-a="${quick.bio ? 'bioOff' : 'bioOn'}"><span class="grow"><b>Face ID·지문으로 열기</b><small>${quick.bio ? '누르면 끕니다' : '가장 안전하고 편한 방법입니다'}</small></span><span class="tag">${quick.bio ? '켜짐' : '꺼짐'}</span></button></div>` : ''}
 ${quick.pin ? '<div class="card list"><button class="row" data-a="pinOff"><span class="grow"><b>간편 암호 (숫자 6자리)</b><small>누르면 끕니다</small></span><span class="tag">켜짐</span></button></div>'
-    : `<form data-f="pin" class="card pad stack"><h2>간편 암호 (숫자 6자리)</h2>
-<p class="note warn">마스터 비밀번호보다 약합니다. 이 기기에서만 통하고, 5번 틀리면 지워져 마스터 비밀번호가 필요합니다. 백업 파일에는 들어가지 않습니다.</p>
-<label>숫자 6자리<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off"></label>
-<label>한 번 더<input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off"></label>
-<button class="ghost">간편 암호 켜기</button></form>`}
+    : '<div class="card list"><button class="row" data-a="go" data-id="pinSetup"><span class="grow"><b>간편 암호 (숫자 6자리)</b><small>아이폰처럼 숫자판으로 엽니다</small></span><span class="tag">꺼짐</span></button></div>'}
 <h2>가져오기·내보내기</h2>
 <div class="card list"><label class="row filelabel"><span class="grow"><b>CSV에서 가져오기</b><small>크롬·엣지 등에서 내보낸 비밀번호 파일</small></span><input type="file" accept=".csv,text/csv" data-imp="csv"></label>
 <button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. 비밀번호나 복구 키로만 열립니다</small></span></button>
@@ -303,6 +313,7 @@ function render() {
   else if (ui.newRk) h = vRk();
   else if (!blob) h = vWelcome();
   else if (!S) h = vLock();
+  else if (ui.view === 'pinSetup') h = vPinSetup();
   else {
     if (!views[ui.view] || (easy && !['vault', 'item', 'edit'].includes(ui.view))) ui.view = easy ? 'vault' : 'home';
     h = `<main>${views[ui.view]()}</main>${easy ? '<footer><button class="link" data-a="easyOff">일반 화면으로 돌아가기</button></footer>' : nav()}`;
@@ -330,7 +341,7 @@ const actions = {
   copyOut: () => copy(ui.out.code),
   closeOut: () => { ui.out = null; render(); },
   closeBundle: () => { ui.bundle = null; ui.view = 'home'; render(); },
-  rkDone: () => { ui.newRk = null; go('home'); },
+  rkDone: () => { ui.newRk = null; go('pinSetup'); },
   lockTo: (id) => { ui.lockMode = id; ui.pin = ''; render(); },
   async key(id) {
     if (ui.pinBusy) return;
@@ -338,7 +349,7 @@ const actions = {
     paintDots();
     if (ui.pin.length < 6) return;
     const pin = ui.pin; ui.pin = ''; ui.pinBusy = true;
-    try { await pinUnlock(pin); } finally { ui.pinBusy = false; }
+    try { await (S ? pinSetupDone(pin) : pinUnlock(pin)); } finally { ui.pinBusy = false; }
   },
   async bioUnlock() {
     try { S = await V.openWith(blob, await V.keyUnwrap(quick.bio.box, await prfGet())); go('home'); }
@@ -430,14 +441,6 @@ const forms = {
     S.data.recipients.push({ id: crypto.randomUUID(), name: fd.get('name').trim(), contact: fd.get('contact').trim() });
     await save(); render();
   },
-  async pin(fd) {
-    const pin = fd.get('pin');
-    if (!/^[0-9]{6}$/.test(pin)) return toast('숫자 6자리로 정해 주세요');
-    if (pin !== fd.get('pin2')) return toast('두 번호가 서로 다릅니다');
-    if (/^(.)\1{5}$/.test(pin) || '01234567890'.includes(pin) || '09876543210'.includes(pin)) return toast('너무 쉬운 번호입니다. 다른 번호로 정해 주세요');
-    quick.pin = { box: await V.pinWrap(S.dekRaw, pin, await deviceKey(true)), tries: 0 };
-    saveQuick(); toast('간편 암호를 켰습니다'); render();
-  },
   async password(fd) {
     const pw = samePw(fd); if (!pw) return;
     await V.changePassword(S, pw); await save(); toast('비밀번호를 바꿨습니다'); render();
@@ -481,7 +484,7 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'q') { ui.q = e.target.value; document.getElementById('list').innerHTML = listHtml(); }
 });
 document.addEventListener('keydown', (e) => {
-  if (S || ui.lockMode !== 'pin' || !document.querySelector('.keys')) return;
+  if (!document.querySelector('.keys')) return;
   if (/^[0-9]$/.test(e.key)) actions.key(e.key); else if (e.key === 'Backspace') actions.key('del');
 });
 document.addEventListener('change', async (e) => {

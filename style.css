@@ -124,3 +124,4 @@ footer { justify-content: center; }
 .keys button { width: 76px; height: 76px; border: 0; border-radius: 38px; background: #fff; font-size: 1.75rem; font-weight: 500; color: var(--ink); }
 .keys button:active { background: #C9EEEA; }
 .hero > button.white { width: 100%; }
+.pinpad p { font-size: 0.875em; max-width: 300px; }
