@@ -54,6 +54,9 @@ assert.equal(items.length, 2);
 assert.deepEqual([items[0].name, items[0].pass, items[0].note], ['A, Inc', 'p"q,1', 'line1\nline2']);
 assert.equal(items[1].name, 'https://b.com');
 assert.throws(() => V.csvToItems('a,b\n1,2'), /password/);
+const ko = V.csvToItems('이름,계정,비밀번호,메모,태그,생성됨,확인필요,다른후보\n은행,me,pw1,메모1,금융,2024-01-01,,\n쇼핑,you,pw2,,,2024-02-02,예,pw-old\n');
+assert.deepEqual([ko[0].name, ko[0].user, ko[0].pass, ko[0].note], ['은행', 'me', 'pw1', '메모1\n태그: 금융\n생성됨: 2024-01-01']);
+assert.equal(ko[1].note, '생성됨: 2024-02-02\n확인필요: 예\n다른후보: pw-old');
 
 const pw = V.genPassword(24);
 assert.equal(pw.length, 24);

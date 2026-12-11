@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 5; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 6; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const CATS = ['금융', '포털·메일', '쇼핑', '구독', '통신', '집', '기타'];
 const METHODS = ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'];
@@ -306,7 +306,7 @@ ${bioOk() ? `<div class="card list"><button class="row" data-a="${S.bio ? 'bioOf
 <div class="card list"><button class="row" data-a="go" data-id="pinSetup"><span class="grow"><b>간편 암호 ${quick.pin ? '바꾸기' : '정하기'}</b><small>숫자 6자리</small></span></button>
 <button class="row" data-a="newRk"><span class="grow"><b>복구 키 ${S.rk ? '새로 만들기' : '만들기'} (선택)</b><small>Face ID 없이 백업 파일을 열 때 쓰는 비상 열쇠</small></span><span class="tag">${S.rk ? '있음' : '없음'}</span></button></div>
 <h2>가져오기·내보내기</h2>
-<div class="card list"><label class="row filelabel"><span class="grow"><b>CSV에서 가져오기</b><small>크롬·엣지 등에서 내보낸 비밀번호 파일</small></span><input type="file" accept=".csv,text/csv" data-imp="csv"></label>
+<div class="card list"><label class="row filelabel"><span class="grow"><b>CSV에서 가져오기</b><small>크롬 등에서 내보낸 파일이나 이름·계정·비밀번호 열이 있는 표</small></span><input type="file" accept=".csv,text/csv" data-imp="csv"></label>
 <button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. 같은 Apple 계정의 Face ID나 복구 키로 엽니다</small></span></button>
 <label class="row filelabel"><span class="grow"><b>백업 파일 불러오기</b><small>지금 금고를 백업 내용으로 바꿉니다</small></span><input type="file" accept=".json,application/json" data-imp="backup"></label></div>
 <form data-f="password" class="card pad stack"><h2>마스터 비밀번호 ${S.pw ? '바꾸기' : '추가 (선택)'}</h2>

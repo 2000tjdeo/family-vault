@@ -139,14 +139,23 @@ export function parseCsv(text) {
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
   return rows.filter((r) => r.some((x) => x !== ''));
 }
-// 크롬·엣지·대부분의 관리자가 내보내는 name,url,username,password,note 형식.
+// 크롬·엣지·대부분의 관리자가 내보내는 name,url,username,password,note 형식과 한글 머리글을 받는다.
+// 모르는 열(태그, 확인필요 등)은 버리지 않고 "열 이름: 값"으로 메모 끝에 붙인다.
+const COLS = {
+  name: ['name', 'title', '이름', '사이트'], url: ['url', 'website', '주소'],
+  user: ['username', 'login', 'account', '계정', '아이디'], pass: ['password', '비밀번호', '암호'], note: ['note', 'notes', '메모'],
+};
 export function csvToItems(text) {
   const [head = [], ...rows] = parseCsv(text);
-  const col = (n) => head.findIndex((h) => h.trim().toLowerCase() === n);
-  const [n, u, us, p, no] = ['name', 'url', 'username', 'password', 'note'].map(col);
-  if (p < 0) throw new Error('password 열이 없습니다');
-  return rows.map((r) => newItem({
-    name: r[n] || r[u] || '이름 없음', url: r[u] || '', user: r[us] || '', pass: r[p] || '', note: r[no] || '',
-    methods: ['비밀번호'],
-  }));
+  const keys = head.map((h) => h.trim().toLowerCase());
+  const at = Object.fromEntries(Object.entries(COLS).map(([k, names]) => [k, keys.findIndex((h) => names.includes(h))]));
+  if (at.pass < 0) throw new Error('비밀번호(password) 열이 없습니다');
+  const known = new Set(Object.values(at));
+  return rows.map((r) => {
+    const extra = head.map((h, i) => (!known.has(i) && r[i]?.trim() ? `${h.trim()}: ${r[i].trim()}` : '')).filter(Boolean);
+    return newItem({
+      name: r[at.name] || r[at.url] || '이름 없음', url: r[at.url] || '', user: r[at.user] || '', pass: r[at.pass] || '',
+      note: [r[at.note] || '', ...extra].filter(Boolean).join('\n'), methods: ['비밀번호'],
+    });
+  });
 }
