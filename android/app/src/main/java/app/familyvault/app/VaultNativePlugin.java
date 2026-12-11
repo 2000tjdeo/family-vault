@@ -48,6 +48,24 @@ public class VaultNativePlugin extends Plugin {
     private static final String AES_GCM = "AES/GCM/NoPadding";
     private final Handler main = new Handler(Looper.getMainLooper());
 
+    // 앱이 familyvault:// 링크로 열렸을 때 MainActivity가 여기에 적어 두고, 웹 화면이 한 번 가져간다.
+    static volatile String pendingUrl;
+    @PluginMethod
+    public void urlTake(PluginCall call) {
+        String u = pendingUrl;
+        pendingUrl = null;
+        call.resolve(value(u == null ? "" : u));
+    }
+    // 가족에게 보낼 글(잠긴 링크 포함)을 공유 창으로 넘긴다. 메신저는 사용자가 고른다.
+    @PluginMethod
+    public void shareText(PluginCall call) {
+        String text = call.getString("text");
+        if (text == null) { call.reject("no text"); return; }
+        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+        getActivity().startActivity(Intent.createChooser(send, "가족에게 보내기"));
+        call.resolve();
+    }
+
     // ── 잠긴 금고 파일 (앱 전용 저장소. 다른 앱은 읽을 수 없다) ──────────────
     private File file(PluginCall call) {
         String key = call.getString("key", "");

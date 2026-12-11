@@ -40,7 +40,7 @@ export const DEFAULTS = () => ({
   methods: ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'],
   lockMin: 5, certDays: 30, genLen: 20, genSym: true,
 });
-export const emptyData = () => ({ items: [], recipients: [], settings: DEFAULTS() });
+export const emptyData = () => ({ items: [], recipients: [], family: [], settings: DEFAULTS() });
 // 항목이 쓰는 분류가 목록에 없으면 목록에 더한다 (가져오기·옮기기 뒤에 부른다).
 export function syncCats(data) {
   for (const it of data.items) if (it.cat && !data.settings.cats.includes(it.cat)) data.settings.cats.push(it.cat);
@@ -68,6 +68,8 @@ export function cleanData(d) {
       shared: !!i.shared, note: str(i.note), updated: Number(i.updated) || Date.now(),
     })),
     recipients: (Array.isArray(d.recipients) ? d.recipients : []).map((r) => ({ id: str(r.id), name: str(r.name), contact: str(r.contact) })),
+    family: (Array.isArray(d.family) ? d.family : []).map((f) => ({ id: str(f.id), name: str(f.name), pub: str(f.pub) })).filter((f) => f.pub),
+    ...(d.identity?.pub && d.identity?.priv ? { identity: { pub: str(d.identity.pub), priv: d.identity.priv } } : {}),
     settings: {
       ...base.settings, days: Number(d.settings?.days) || 90, message: str(d.settings?.message), ownerName: str(d.settings?.ownerName),
       cats: list(d.settings?.cats).filter(Boolean).length ? list(d.settings.cats).filter(Boolean) : base.settings.cats,
@@ -108,6 +110,7 @@ export async function openWith(blob, dekRaw) {
   const dek = await importDek(dekRaw);
   const data = JSON.parse(dec.decode(await open(dek, blob.data)));
   data.settings = { ...DEFAULTS(), ...data.settings };
+  data.family ??= [];
   return { dekRaw, dek, pw: blob.pw, rk: blob.rk, bio: blob.bio || null, data };
 }
 
@@ -198,4 +201,54 @@ export function csvToItems(text) {
       note: [r[at.note] || '', ...extra].filter(Boolean).join('\n'), methods: ['비밀번호'],
     });
   });
+}
+
+// ── 가족끼리 주고받는 내용 ─────────────────────────────────────────
+// 서버 없이, 메신저로 보내는 링크 안에 잠긴 내용을 담는다. 금고마다 열쇠 쌍(ECDH P-256)이 하나 있고,
+// 보내는 사람의 개인 열쇠와 받는 사람의 공개 열쇠로 만든 열쇠로 잠근다. 그래서 받는 사람만 열 수 있고,
+// 연결된 가족이 보낸 것인지도 함께 확인된다. 메신저 회사는 링크를 봐도 내용을 알 수 없다.
+const EC = { name: 'ECDH', namedCurve: 'P-256' };
+const b64url = (t) => b64(enc.encode(t)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = (t) => dec.decode(unb64(String(t).replace(/-/g, '+').replace(/_/g, '/')));
+
+export async function ensureIdentity(data) {
+  data.family ??= [];
+  if (data.identity) return;
+  const pair = await crypto.subtle.generateKey(EC, true, ['deriveBits']);
+  data.identity = { pub: b64(await crypto.subtle.exportKey('raw', pair.publicKey)), priv: await crypto.subtle.exportKey('jwk', pair.privateKey) };
+}
+async function sharedKey(data, theirPub, salt) {
+  const mine = await crypto.subtle.importKey('jwk', data.identity.priv, EC, false, ['deriveBits']);
+  const theirs = await crypto.subtle.importKey('raw', unb64(theirPub), EC, false, []);
+  const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: theirs }, mine, 256);
+  const base = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode('family-vault-msg-1') }, base,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+// 초대는 잠그지 않는다: 이름과 공개 열쇠뿐이다. reply는 "초대에 대한 답"이라는 표시.
+export const inviteMsg = (data, name, reply = false) => b64url(JSON.stringify({ v: 1, t: 'invite', name, pub: data.identity.pub, reply }));
+// type: 'req'(비밀번호 물어보기) | 'pw'(비밀번호 보내기)
+export async function sealMsg(data, toPub, type, body) {
+  const salt = rand(16);
+  const box = await seal(await sharedKey(data, toPub, salt), enc.encode(JSON.stringify({ ...body, type, at: Date.now() })));
+  return b64url(JSON.stringify({ v: 1, t: 'x', from: data.identity.pub, salt: b64(salt), ...box }));
+}
+export async function openMsg(data, text) {
+  let m;
+  try { m = JSON.parse(unb64url(text)); } catch { throw new Error('알 수 없는 내용입니다'); }
+  if (m?.t === 'invite') {
+    await crypto.subtle.importKey('raw', unb64(m.pub), EC, false, []); // 올바른 공개 열쇠가 아니면 여기서 실패한다
+    return { type: 'invite', name: String(m.name || '가족').slice(0, 30), pub: String(m.pub), reply: !!m.reply };
+  }
+  const member = data.family.find((f) => f.pub === m?.from);
+  if (!member) throw new Error('연결되지 않은 사람이 보낸 내용입니다');
+  let body;
+  try { body = JSON.parse(dec.decode(await open(await sharedKey(data, m.from, unb64(m.salt)), m))); }
+  catch { throw new Error('내게 온 내용이 아니거나 내용이 손상되었습니다'); }
+  return { ...body, member };
+}
+// 서로의 화면에 같은 숫자가 보이면, 중간에서 누가 링크를 바꿔치기하지 않은 것이다.
+export async function pairCode(pubA, pubB) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode([pubA, pubB].sort().join('|'))));
+  return String(((h[0] << 16) | (h[1] << 8) | h[2]) % 1000000).padStart(6, '0');
 }

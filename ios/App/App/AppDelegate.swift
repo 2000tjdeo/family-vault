@@ -70,10 +70,27 @@ public class VaultNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "VaultNative"
     public let pluginMethods: [CAPPluginMethod] = [
         "fileGet", "fileSet", "fileRemove", "secretGet", "secretSet",
-        "bioAvailable", "bioSet", "bioGet", "bioClear", "share", "clipGet", "clipSet"
+        "bioAvailable", "bioSet", "bioGet", "bioClear", "share", "shareText", "clipGet", "clipSet", "urlTake"
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     private let service = "app.familyvault.ios"
+
+    // 앱이 familyvault:// 링크로 열렸을 때 SceneDelegate가 여기에 적어 두고, 웹 화면이 한 번 가져간다.
+    static var pendingURL: String?
+    @objc func urlTake(_ call: CAPPluginCall) {
+        call.resolve(["value": VaultNativePlugin.pendingURL ?? ""])
+        VaultNativePlugin.pendingURL = nil
+    }
+    // 가족에게 보낼 글(잠긴 링크 포함)을 공유 시트로 넘긴다. 메신저는 사용자가 고른다.
+    @objc func shareText(_ call: CAPPluginCall) {
+        guard let text = call.getString("text") else { call.reject("no text"); return }
+        DispatchQueue.main.async {
+            guard let host = self.bridge?.viewController else { call.reject("no view"); return }
+            let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = host.view
+            host.present(sheet, animated: true) { call.resolve() }
+        }
+    }
 
     // 잠긴 금고 파일. 폰이 잠겨 있는 동안에는 iOS가 파일 자체도 읽지 못하게 한다 (completeFileProtection).
     private func fileURL(_ call: CAPPluginCall) -> URL? {

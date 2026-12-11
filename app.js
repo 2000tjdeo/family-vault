@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 15; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 16; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const $app = document.getElementById('app'), $toast = document.getElementById('toast');
 // 가져온 CSV 등 외부 값이 화면에 들어가므로 모든 출력은 esc()를 거친다.
@@ -16,7 +16,7 @@ const NATIVE = !!window.Capacitor?.isNativePlatform?.();
 // 네이티브 쪽이 답하지 않으면 영원히 기다리지 않고 오류로 알린다 (Face ID 창·공유 시트는 사람이 닫을 때까지 기다린다).
 const N = (method, opts = {}) => Promise.race([
   window.Capacitor.nativePromise('VaultNative', method, opts).then((r) => r || {}),
-  new Promise((_, rej) => ['bioGet', 'bioSet', 'share', 'clipGet'].includes(method) || setTimeout(() => rej(new Error('앱 기능이 응답하지 않습니다 (' + method + ')')), 5000)),
+  new Promise((_, rej) => ['bioGet', 'bioSet', 'share', 'shareText', 'clipGet'].includes(method) || setTimeout(() => rej(new Error('앱 기능이 응답하지 않습니다 (' + method + ')')), 5000)),
 ]);
 const parse = (t) => { try { return JSON.parse(t); } catch { return null; } };
 if (NATIVE) blob = parse((await N('fileGet', { key: 'blob' })).value);
@@ -27,6 +27,38 @@ const PKEY = 'family-vault-pending';
 { const m = location.hash.match(/^#import=(.+)$/);
   if (m) { sessionStorage.setItem(PKEY, m[1]); history.replaceState(null, '', location.pathname); } }
 const pending = () => sessionStorage.getItem(PKEY);
+// 가족이 메신저로 보낸 링크(#m=…). 잠긴 내용이라 금고를 열어야 볼 수 있다.
+// 링크 주소는 배포 주소에 맞춘다. 앱이 설치된 폰에서는 이 페이지가 앱(familyvault://)으로 넘겨 준다.
+const LINK = 'https://2000tjdeo.github.io/family-vault/#m=';
+const MKEY = 'family-vault-msg';
+const takeMsg = (url) => { const m = String(url || '').match(/#m=([A-Za-z0-9_-]+)/); if (m) sessionStorage.setItem(MKEY, m[1]); return !!m; };
+if (takeMsg(location.hash)) history.replaceState(null, '', location.pathname);
+const pendingMsg = () => sessionStorage.getItem(MKEY);
+async function flushMsg() {
+  const text = pendingMsg(); if (!text || !S) return false;
+  sessionStorage.removeItem(MKEY);
+  try {
+    await V.ensureIdentity(S.data);
+    const msg = await V.openMsg(S.data, text);
+    if (msg.type === 'invite') {
+      if (msg.pub === S.data.identity.pub) throw new Error('내가 보낸 초대입니다. 가족에게 보내 주세요');
+      msg.code = await V.pairCode(S.data.identity.pub, msg.pub);
+    }
+    ui.msg = msg; ui.msgQ = msg.what || ''; go('msg');
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
+// 앱이 링크로 열렸는지 확인한다 (앱이 켜질 때와 다른 앱에서 돌아올 때).
+async function checkUrl() {
+  if (!NATIVE) return;
+  const { value } = await N('urlTake').catch(() => ({}));
+  if (value && takeMsg(value)) { if (S) await flushMsg(); else render(); }
+}
+async function shareText(text) {
+  if (NATIVE) return N('shareText', { text });
+  if (navigator.share) { try { return await navigator.share({ text }); } catch (e) { if (e.name === 'AbortError') return; } }
+  await clipWrite(text, 600); toast('보낼 내용을 복사했습니다. 메신저에 붙여넣어 보내세요');
+}
 // 아이폰은 사파리 탭과 홈 화면 앱의 저장 공간이 따로다. 한쪽에서 금고 내용을 복사해 다른 쪽에 붙여넣어 옮긴다.
 // ponytail: 옮기는 동안 내용이 이 폰의 클립보드에 잠기지 않은 채로 잠깐 놓인다. 붙여넣은 뒤 바로 비운다.
 const MOVE = 'FV1:';
@@ -119,7 +151,7 @@ const WAITS = [0, 0, 0, 0, 0, 1, 5, 15, 60]; // n번째 오답 뒤 기다릴 분
 // 어떤 열쇠로 열었든 여기로 모인다. 이 기기에 간편 암호가 없으면(새 폰, 잊어버림) 새로 정하게 한다.
 async function afterUnlock() {
   if (quick.bio && !S.bio) { S.bio = quick.bio; delete quick.bio; saveQuick(); await save(); } // 버전 4의 저장 위치에서 옮김
-  if (quick.pin && await flushPending()) return;
+  if (quick.pin && (await flushPending() || await flushMsg())) return;
   go(quick.pin || quick.asked ? 'home' : 'pinSetup');
 }
 
@@ -203,6 +235,7 @@ const vWelcome = () => `<main class="hero">
 <svg role="img" aria-label="가족 금고" width="64" height="64" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="16" fill="#fff"/><circle cx="32" cy="27" r="8" fill="#0B2E2C"/><path d="M28 30h8l3 16H25z" fill="#0B2E2C"/></svg>
 <h1>내가 없을 때도<br>가족이 곤란하지 않게</h1>
 <p>계정과 비밀번호를 이 기기에 잠가 두고, 필요한 가족에게만 꾸러미로 넘겨줍니다. 서버로 보내는 것은 없습니다.</p>
+${pendingMsg() ? (NATIVE ? '<p class="note">가족이 보낸 내용이 있습니다. 먼저 “시작하기”로 금고를 만들어 주세요.</p>' : `<p class="note">가족이 보낸 내용입니다. 가족 금고 앱에서 열어 주세요.</p><a class="btn white" href="familyvault://m#m=${esc(pendingMsg())}">가족 금고 앱에서 열기</a>`) : ''}
 ${pending() ? '<p class="note">가져올 항목이 기다리고 있습니다. 아래 “시작하기”로 숫자 암호를 정하면 바로 들어갑니다.</p>' : ''}
 <button class="white" data-a="start">시작하기</button>
 ${pending() ? '' : ui.moveBox ? `<form data-f="moveBox" class="card stack"><label>아래 칸을 길게 눌러 “붙여넣기”<textarea name="text" rows="3" required autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></label><button class="primary">붙여넣은 금고 가져오기</button></form>` : '<button class="link" data-a="moveIn">옮겨 온 금고 붙여넣기 (웹앱·사파리에서 복사)</button>'}
@@ -245,7 +278,7 @@ async function pinSetupDone(pin) {
   quick.pin = { box: await V.pinWrap(S.dekRaw, pin, await deviceKey(true)), tries: 0 };
   const creating = !blob;
   quick.asked = true; saveQuick(); if (creating) await save();
-  if (await flushPending()) return;
+  if (await flushPending() || await flushMsg()) return;
   toast('간편 암호를 정했습니다'); go(creating && bioOk() ? 'bioOffer' : 'home');
 }
 const vLock = () => {
@@ -255,7 +288,7 @@ ${m !== 'pin' && quick.pin ? '<button class="link" data-a="lockTo" data-id="pin"
 ${m !== 'pw' && blob.pw ? '<button class="link" data-a="lockTo" data-id="pw">마스터 비밀번호로 열기</button>' : ''}
 ${m !== 'rk' && blob.rk ? '<button class="link" data-a="lockTo" data-id="rk">복구 키로 열기</button>' : ''}
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>${VER}`;
-  if (m === 'pin') return pinpad('간편 암호 입력', pending() ? '금고를 열면 가져올 항목이 들어갑니다.' : '', links, bioHere());
+  if (m === 'pin') return pinpad('간편 암호 입력', pendingMsg() ? '가족이 보낸 내용이 있습니다. 금고를 열면 보입니다.' : pending() ? '금고를 열면 가져올 항목이 들어갑니다.' : '', links, bioHere());
   if (m === 'none') return `<main class="hero">${LOGO}<h1>금고 열기</h1>${links}</main>`;
   return `<main class="hero">${LOGO}<h1>금고 열기</h1>
 <form data-f="unlock" class="card stack">
@@ -309,7 +342,8 @@ ${al.length > 5 ? `<button class="link" data-a="allAlerts">${ui.allAlerts ? '접
 <label class="search">${easy ? '이름으로 찾기' : '<span class="sr">찾기</span>'}<input id="q" type="search" placeholder="예: 은행, 와이파이" value="${esc(ui.q)}"></label>
 ${easy ? '' : catChips()}
 <div id="list">${listHtml()}</div>
-<button class="primary" data-a="edit">${easy ? '새 비밀번호 적어 두기' : '새 항목 추가'}</button>`;
+<button class="primary" data-a="edit">${easy ? '새 비밀번호 적어 두기' : '새 항목 추가'}</button>
+${easy && S.data.family.length ? '<button class="ghost" data-a="go" data-id="ask">가족에게 물어보기</button>' : ''}`;
   },
   item() {
     const i = item(); if (!i) return views.vault();
@@ -345,12 +379,56 @@ ${chk('shared', '1', i.shared, '가족 공유함에 표시')}
   },
   family() {
     const shared = S.data.items.filter((i) => i.shared);
-    return `<h1>가족 공유함</h1><p class="sub">와이파이·도어락·구독처럼 같이 쓰는 것만 모아 둡니다. 항목 수정에서 “가족 공유함에 표시”를 켜면 여기에 나옵니다.</p>
+    const fam = S.data.family;
+    return `<h1>가족</h1>
+<div class="two"><button class="primary" data-a="go" data-id="ask" ${fam.length ? '' : 'disabled'}>비밀번호 물어보기</button><button class="ghost" data-a="go" data-id="invite">가족 초대하기</button></div>
+${fam.length ? `<div class="card list">${fam.map((f) => `<div class="row"><span class="av round" aria-hidden="true">${esc([...f.name][0] || '?')}</span>
+<span class="grow"><b>${esc(f.name)}</b><small>연결됨</small></span><button class="text danger" data-a="delFam" data-id="${f.id}">끊기</button></div>`).join('')}</div>`
+    : '<p class="note">가족을 초대해 연결하면, 비밀번호를 물어보고 받을 수 있습니다. 보내는 내용은 받는 사람만 열 수 있게 잠겨서 갑니다.</p>'}
+<h2>가족 공유함</h2><p class="sub">와이파이·도어락·구독처럼 같이 쓰는 것만 모아 둡니다. 항목 수정에서 “가족 공유함에 표시”를 켜면 여기에 나옵니다.</p>
 ${shared.length ? `<div class="card list">${shared.map((i) => `<div class="row"><button class="grow plain" data-a="open" data-id="${i.id}"><b>${esc(i.name)}</b><small>${esc(i.cat)}</small></button>
 <button class="text" data-a="copyOf" data-id="${i.id}">복사</button></div>`).join('')}</div>
 <button class="primary" data-a="sharedBundle">공유 꾸러미 만들기</button>
 <p class="muted">기기 사이 자동 동기화는 없습니다. 내용이 바뀌면 꾸러미를 새로 만들어 가족에게 보내세요.</p>` : '<p class="empty">아직 공유한 항목이 없어요.</p>'}
 ${outPanel()}`;
+  },
+  invite() {
+    return `<header class="bar">${back('family', '돌아가기')}<h1 class="small">가족 초대하기</h1></header>
+<p class="sub">${ui.replyTo ? `${esc(ui.replyTo)} 님을 내 가족으로 추가했습니다. 이제 내 연결 정보를 ${esc(ui.replyTo)} 님에게 보내면 연결이 끝납니다.` : '초대 링크를 메신저로 보내면, 가족이 눌러서 연결합니다. 연결한 뒤에는 서로 화면에 같은 확인 숫자가 보입니다.'}</p>
+<form data-f="invite" class="card pad stack"><label>가족에게 보일 내 이름<input name="name" required maxlength="30" value="${esc(S.data.settings.ownerName)}" placeholder="예: 엄마"></label>
+<button class="primary">${ui.replyTo ? '내 연결 정보 보내기' : '초대 링크 보내기'}</button></form>`;
+  },
+  ask() {
+    return `<header class="bar">${back(S.data.settings.easy ? 'vault' : 'family', '돌아가기')}<h1 class="small">비밀번호 물어보기</h1></header>
+<form data-f="ask" class="card pad stack">
+<label>누구에게<select name="to">${S.data.family.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}</select></label>
+<label>무엇의 비밀번호인가요<input name="what" required maxlength="40" placeholder="예: 은행, 와이파이"></label>
+<button class="primary">물어보기</button></form>
+<p class="muted">메신저로 요청이 갑니다. 가족이 답하면 메신저 알림이 오고, 눌러서 이 앱에서 확인합니다.</p>`;
+  },
+  msg() {
+    const m = ui.msg; if (!m) return views.home();
+    if (m.type === 'invite') return `<h1>${esc(m.name)} 님과<br>연결할까요?</h1>
+<div class="panel"><small>확인 숫자</small><div class="big">${m.code.slice(0, 3)} ${m.code.slice(3)}</div><p>${esc(m.name)} 님의 화면에도 같은 숫자가 보이면 안전하게 연결된 것입니다.</p></div>
+<p class="sub">연결하면 서로 비밀번호를 물어보고 보낼 수 있습니다. 금고 내용이 자동으로 공유되지는 않습니다.</p>
+<div class="two"><button class="ghost" data-a="msgClose">취소</button><button class="primary" data-a="acceptInvite">연결하기</button></div>`;
+    if (m.type === 'req') {
+      const q = ui.msgQ.trim().toLowerCase();
+      const hits = S.data.items.filter((i) => q && [i.name, i.user, i.url, i.cat].some((x) => x.toLowerCase().includes(q))).slice(0, 30);
+      return `<h1>${esc(m.member.name)} 님이<br>비밀번호를 물어봤어요</h1>
+<div class="note"><b>“${esc(m.what)}”</b> · ${new Date(m.at).toLocaleString('ko-KR')}</div>
+<label class="search">내 금고에서 찾기<input id="mq" type="search" value="${esc(ui.msgQ)}" placeholder="이름으로 찾기"></label>
+<div id="mlist">${hits.length ? `<div class="card list">${hits.map((i) => `<div class="row"><span class="grow"><b>${esc(i.name)}</b><small>${esc(i.cat)}${i.user ? ' · ' + esc(i.user) : ''}</small></span>
+<button class="text" data-a="sendPw" data-id="${i.id}">보내기</button></div>`).join('')}</div>` : '<p class="empty">맞는 항목이 없어요. 이름을 바꿔 찾아보세요.</p>'}</div>
+<button class="ghost" data-a="msgClose">닫기</button>`;
+    }
+    return `<h1>${esc(m.member.name)} 님이 보낸<br>비밀번호</h1>
+<div class="card"><div class="field"><div class="grow"><small>어디</small><span>${esc(m.name)}</span></div></div>
+${m.user ? `<div class="field"><div class="grow"><small>아이디</small><span class="huge">${esc(m.user)}</span></div><button class="text" data-a="copyMsg" data-k="user">복사</button></div>` : ''}
+<div class="field"><div class="grow"><small>비밀번호</small><span class="huge">${esc(m.pass)}</span></div><button class="text" data-a="copyMsg" data-k="pass">복사</button></div>
+${m.note ? `<div class="field col"><small>남긴 말</small><p>${esc(m.note)}</p></div>` : ''}</div>
+<button class="primary" data-a="copyMsg" data-k="pass">비밀번호 복사</button>
+<div class="two"><button class="ghost" data-a="msgClose">닫기</button><button class="ghost" data-a="saveMsg">내 금고에 저장</button></div>`;
   },
   handover() {
     const { settings: st, recipients, items } = S.data;
@@ -439,7 +517,7 @@ function render() {
   else if (!blob) h = vWelcome();
   else if (!S) h = vLock();
   else {
-    if (!views[ui.view] || (easy && !['vault', 'item', 'edit'].includes(ui.view))) ui.view = easy ? 'vault' : 'home';
+    if (!views[ui.view] || (easy && !['vault', 'item', 'edit', 'ask', 'msg'].includes(ui.view))) ui.view = easy ? 'vault' : 'home';
     h = `<main>${views[ui.view]()}</main>${easy ? '<footer><button class="link" data-a="easyOff">일반 화면으로 돌아가기</button></footer>' : nav()}`;
   }
   $app.innerHTML = h;
@@ -537,6 +615,33 @@ const actions = {
     acceptMove(text);
     if (S) await flushPending(); else render();
   },
+  msgClose: () => { ui.msg = null; go(S.data.settings.easy ? 'vault' : 'family'); },
+  copyMsg: (_, t) => copy(ui.msg[t.dataset.k]),
+  async saveMsg() {
+    const m = ui.msg;
+    S.data.items.push(V.newItem({ name: m.name, user: m.user || '', pass: m.pass, note: m.note || '', methods: ['비밀번호'] }));
+    await save(); toast('내 금고에 저장했습니다'); ui.msg = null; go('vault');
+  },
+  async acceptInvite() {
+    const m = ui.msg, known = S.data.family.find((f) => f.pub === m.pub);
+    if (known) known.name = m.name; else S.data.family.push({ id: crypto.randomUUID(), name: m.name, pub: m.pub });
+    await save(); ui.msg = null;
+    // 초대를 받은 쪽은 내 연결 정보를 돌려보내야 상대도 나를 알게 된다.
+    if (!m.reply) { ui.replyTo = m.name; return go('invite'); }
+    toast(`${m.name} 님과 연결했습니다`); go('family');
+  },
+  async delFam(id) {
+    const f = S.data.family.find((x) => x.id === id);
+    if (!confirm(`“${f.name}” 님과의 연결을 끊을까요? 다시 연결하려면 초대를 새로 주고받아야 합니다.`)) return;
+    S.data.family = S.data.family.filter((x) => x.id !== id); await save(); render();
+  },
+  async sendPw(id) {
+    const i = S.data.items.find((x) => x.id === id), m = ui.msg;
+    if (!confirm(`“${i.name}”의 아이디와 비밀번호를 ${m.member.name} 님에게 보낼까요?`)) return;
+    const text = await V.sealMsg(S.data, m.member.pub, 'pw', { name: i.name, user: i.user, pass: i.pass, note: i.note });
+    await shareText(`[가족 금고] ${S.data.settings.ownerName || '가족'}이(가) “${i.name}” 비밀번호를 보냈어요. 눌러서 확인하세요.\n${LINK}${text}`);
+    toast('메신저에서 보내기를 마치면 됩니다');
+  },
   async pasteCsv() {
     let text = '';
     try { text = await clipRead(); } catch { return toast('바로 읽지 못했어요. 고급의 “직접 붙여넣기” 칸에 붙여 넣어 주세요'); }
@@ -606,6 +711,21 @@ const forms = {
     if (i) Object.assign(i, f); else { i = V.newItem(f); S.data.items.push(i); }
     await save(); go('item', i.id);
   },
+  async invite(fd) {
+    const name = fd.get('name').trim();
+    await V.ensureIdentity(S.data); S.data.settings.ownerName = name; await save();
+    const reply = !!ui.replyTo; ui.replyTo = null;
+    await shareText(`[가족 금고] ${name}이(가) 가족 연결을 ${reply ? '수락했어요' : '요청했어요'}. 눌러서 연결하세요.\n${LINK}${V.inviteMsg(S.data, name, reply)}`);
+    toast(reply ? '보내면 연결이 끝납니다' : '가족이 링크를 누르면 연결됩니다'); go('family');
+  },
+  async ask(fd) {
+    const to = S.data.family.find((f) => f.id === fd.get('to')), what = fd.get('what').trim();
+    if (!to) return toast('먼저 가족을 연결해 주세요');
+    await V.ensureIdentity(S.data);
+    const text = await V.sealMsg(S.data, to.pub, 'req', { what });
+    await shareText(`[가족 금고] ${S.data.settings.ownerName || '가족'}이(가) “${what}” 비밀번호를 물어봤어요. 눌러서 답해 주세요.\n${LINK}${text}`);
+    toast(`${to.name} 님이 답하면 메신저로 알림이 옵니다`); go(S.data.settings.easy ? 'vault' : 'family');
+  },
   async days(fd) {
     const d = Math.round(Number(fd.get('days')));
     if (!(d >= 7 && d <= 730)) return toast('7일에서 730일 사이로 정해 주세요');
@@ -628,6 +748,7 @@ const forms = {
   async paste(fd) {
     const text = fd.get('csv').trim();
     if (text.startsWith(MOVE)) { acceptMove(text); await flushPending(); return; }
+    if (takeMsg(text)) { await flushMsg(); return; } // 메신저에서 복사해 온 가족 링크
     try { await importCsv(text); } catch (e) { toast('가져오지 못했어요: ' + e.message); }
   },
   moveBox(fd) { if (acceptMove(fd.get('text'))) { ui.moveBox = false; render(); } },
@@ -679,6 +800,7 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('input', (e) => {
   idle();
   if (e.target.id === 'q') { ui.q = e.target.value; document.getElementById('list').innerHTML = listHtml(); }
+  if (e.target.id === 'mq') { ui.msgQ = e.target.value; const pos = e.target.selectionStart; render(); const el = document.getElementById('mq'); el.focus(); el.setSelectionRange(pos, pos); }
 });
 document.addEventListener('toggle', (e) => { if (e.target.id === 'adv') ui.adv = e.target.open; }, true);
 document.addEventListener('keydown', (e) => {
@@ -700,3 +822,6 @@ if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(locatio
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !S) location.reload(); }, { once: true });
 }
 render();
+checkUrl();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUrl(); });
+window.addEventListener('fvurl', checkUrl); // 앱이 켜져 있는 동안 링크로 불렸을 때 네이티브 쪽이 보내는 신호
