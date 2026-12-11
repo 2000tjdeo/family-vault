@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 12; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 14; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const $app = document.getElementById('app'), $toast = document.getElementById('toast');
 // 가져온 CSV 등 외부 값이 화면에 들어가므로 모든 출력은 esc()를 거친다.
@@ -16,7 +16,7 @@ const NATIVE = !!window.Capacitor?.isNativePlatform?.();
 // 네이티브 쪽이 답하지 않으면 영원히 기다리지 않고 오류로 알린다 (Face ID 창·공유 시트는 사람이 닫을 때까지 기다린다).
 const N = (method, opts = {}) => Promise.race([
   window.Capacitor.nativePromise('VaultNative', method, opts).then((r) => r || {}),
-  new Promise((_, rej) => ['bioGet', 'share'].includes(method) || setTimeout(() => rej(new Error('앱 기능이 응답하지 않습니다 (' + method + ')')), 5000)),
+  new Promise((_, rej) => ['bioGet', 'share', 'clipGet'].includes(method) || setTimeout(() => rej(new Error('앱 기능이 응답하지 않습니다 (' + method + ')')), 5000)),
 ]);
 const parse = (t) => { try { return JSON.parse(t); } catch { return null; } };
 if (NATIVE) blob = parse((await N('fileGet', { key: 'blob' })).value);
@@ -38,7 +38,7 @@ async function moveInData(p) {
   const n = add(S.data.items, d.items); add(S.data.recipients, d.recipients);
   if (empty) { const { lastCheckin, easy, ...rest } = d.settings; Object.assign(S.data.settings, rest); }
   V.syncCats(S.data);
-  await save(); navigator.clipboard?.writeText('').catch(() => {});
+  await save(); Promise.resolve(clipWrite('', 1)).catch(() => {});
   toast(n ? `${n}개를 옮겨 왔어요` : '이미 모두 들어 있습니다'); go('vault');
   return true;
 }
@@ -147,11 +147,14 @@ function download(name, obj) {
   a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+// 클립보드는 앱 안에서는 iOS 기능으로, 브라우저에서는 브라우저 기능으로 다룬다.
+const clipRead = async () => (NATIVE ? (await N('clipGet')).value || '' : navigator.clipboard.readText());
+const clipWrite = (text, seconds = 30) => (NATIVE ? N('clipSet', { value: text, seconds }) : navigator.clipboard.writeText(text));
 async function copy(text) {
   try {
-    await navigator.clipboard.writeText(text);
+    await clipWrite(text);
     toast('복사했어요. 30초 뒤 지워집니다');
-    setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 30e3);
+    if (!NATIVE) setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 30e3); // 앱에서는 iOS가 시간 맞춰 지운다
   } catch { toast('복사하지 못했어요'); }
 }
 const item = () => S.data.items.find((i) => i.id === ui.id);
@@ -202,7 +205,7 @@ const vWelcome = () => `<main class="hero">
 <p>계정과 비밀번호를 이 기기에 잠가 두고, 필요한 가족에게만 꾸러미로 넘겨줍니다. 서버로 보내는 것은 없습니다.</p>
 ${pending() ? '<p class="note">가져올 항목이 기다리고 있습니다. 아래 “시작하기”로 숫자 암호를 정하면 바로 들어갑니다.</p>' : ''}
 <button class="white" data-a="start">시작하기</button>
-${pending() ? '' : '<button class="link" data-a="moveIn">사파리에서 옮겨 온 금고 붙여넣기</button>'}
+${pending() ? '' : ui.moveBox ? `<form data-f="moveBox" class="card stack"><label>아래 칸을 길게 눌러 “붙여넣기”<textarea name="text" rows="3" required autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></label><button class="primary">붙여넣은 금고 가져오기</button></form>` : '<button class="link" data-a="moveIn">옮겨 온 금고 붙여넣기 (웹앱·사파리에서 복사)</button>'}
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>
 <label class="link filelabel">백업 파일에서 되살리기<input type="file" accept=".json,application/json" data-imp="backup"></label>
 ${VER}</main>`;
@@ -409,7 +412,7 @@ ${outPanel()}
 <button class="ghost" data-a="tagsToCats">메모의 “태그”를 분류로 옮기기</button>
 <p class="muted">예전에 가져온 항목의 메모에 “태그: …” 줄이 있으면 그 값을 분류로 바꿉니다.</p>
 <form data-f="paste" class="stack"><h2>직접 붙여넣기</h2>
-<label>붙여넣기 버튼이 안 될 때 여기를 길게 눌러 붙여넣기<textarea name="csv" rows="3" required autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></label>
+<label>붙여넣기 버튼이 안 될 때 여기를 길게 눌러 붙여넣기 (표 또는 옮겨 온 금고)<textarea name="csv" rows="3" required autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></label>
 <button class="ghost">붙여넣은 내용 가져오기</button></form>
 <form data-f="password" class="stack"><h2>마스터 비밀번호 ${S.pw ? '바꾸기' : '추가 (선택)'}</h2>
 <p class="muted">정해 두면 백업 파일을 비밀번호로도 열 수 있습니다.</p>
@@ -519,19 +522,24 @@ const actions = {
   // 사파리는 누른 직후에만 복사를 허용하므로, 기다리는 작업 없이 바로 클립보드에 쓴다.
   moveOut() {
     const text = MOVE + b64u.enc(JSON.stringify(S.data));
-    return navigator.clipboard.writeText(text).then(
+    return Promise.resolve(clipWrite(text, 600)).then(
       () => toast('복사했습니다. 홈 화면의 가족 금고를 열고 “옮겨 온 금고 붙여넣기”를 누르세요'),
       () => toast('복사하지 못했어요'));
   },
   async moveIn() {
     let text = '';
-    try { text = await navigator.clipboard.readText(); } catch { return toast('붙여넣기를 허용해 주세요'); }
-    if (!acceptMove(text)) return;
+    try { text = await clipRead(); } catch { text = ''; }
+    // 자동으로 못 읽었으면(허용 안 함, 빈 클립보드) 직접 붙여넣는 칸으로 안내한다.
+    if (!String(text).trim().startsWith(MOVE)) {
+      if (S) { ui.adv = true; render(); return toast('자동으로 읽지 못했어요. 고급의 “직접 붙여넣기” 칸을 길게 눌러 붙여넣어 주세요'); }
+      ui.moveBox = true; render(); return toast('자동으로 읽지 못했어요. 아래 칸을 길게 눌러 붙여넣어 주세요');
+    }
+    acceptMove(text);
     if (S) await flushPending(); else render();
   },
   async pasteCsv() {
     let text = '';
-    try { text = await navigator.clipboard.readText(); } catch { return toast('바로 읽지 못했어요. 아래 칸에 직접 붙여 넣어 주세요'); }
+    try { text = await clipRead(); } catch { return toast('바로 읽지 못했어요. 고급의 “직접 붙여넣기” 칸에 붙여 넣어 주세요'); }
     if (!text.trim()) return toast('복사된 내용이 없어요. Mac에서 다시 복사해 주세요');
     try { await importCsv(text); } catch (e) { toast('가져오지 못했어요: ' + e.message); }
   },
@@ -616,9 +624,13 @@ const forms = {
     S.data.recipients.push({ id: crypto.randomUUID(), name: fd.get('name').trim(), contact: fd.get('contact').trim() });
     await save(); render();
   },
+  // 표(CSV)와 옮겨 온 금고 둘 다 받는다.
   async paste(fd) {
-    try { await importCsv(fd.get('csv')); } catch (e) { toast('가져오지 못했어요: ' + e.message); }
+    const text = fd.get('csv').trim();
+    if (text.startsWith(MOVE)) { acceptMove(text); await flushPending(); return; }
+    try { await importCsv(text); } catch (e) { toast('가져오지 못했어요: ' + e.message); }
   },
+  moveBox(fd) { if (acceptMove(fd.get('text'))) { ui.moveBox = false; render(); } },
   async password(fd) {
     const pw = samePw(fd); if (!pw) return;
     await V.changePassword(S, pw); await save(); toast('마스터 비밀번호를 저장했습니다'); render();

@@ -70,7 +70,7 @@ public class VaultNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "VaultNative"
     public let pluginMethods: [CAPPluginMethod] = [
         "fileGet", "fileSet", "fileRemove", "secretGet", "secretSet",
-        "bioAvailable", "bioSet", "bioGet", "bioClear", "share"
+        "bioAvailable", "bioSet", "bioGet", "bioClear", "share", "clipGet", "clipSet"
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     private let service = "app.familyvault.ios"
@@ -153,6 +153,21 @@ public class VaultNativePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func bioClear(_ call: CAPPluginCall) {
         SecItemDelete(query("bio") as CFDictionary)
         call.resolve()
+    }
+
+    // 클립보드. 웹뷰 안에서는 브라우저의 붙여넣기 기능이 막혀 있어 iOS 기능을 직접 쓴다.
+    // 읽을 때 iOS가 "붙여넣기 허용" 창을 띄운다. 쓸 때는 다른 기기로 넘어가지 않게 하고(localOnly) 정한 시간 뒤 스스로 지워지게 한다.
+    @objc func clipGet(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { call.resolve(["value": UIPasteboard.general.string ?? ""]) }
+    }
+    @objc func clipSet(_ call: CAPPluginCall) {
+        let value = call.getString("value") ?? ""
+        let seconds = call.getDouble("seconds") ?? 30
+        DispatchQueue.main.async {
+            UIPasteboard.general.setItems([["public.utf8-plain-text": value]],
+                                          options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(seconds)])
+            call.resolve()
+        }
     }
 
     // 백업·꾸러미 파일을 공유 시트로 내보낸다 (파일에 저장, AirDrop 등).
