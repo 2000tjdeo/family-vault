@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 14; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 15; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const $app = document.getElementById('app'), $toast = document.getElementById('toast');
 // 가져온 CSV 등 외부 값이 화면에 들어가므로 모든 출력은 esc()를 거친다.
@@ -16,7 +16,7 @@ const NATIVE = !!window.Capacitor?.isNativePlatform?.();
 // 네이티브 쪽이 답하지 않으면 영원히 기다리지 않고 오류로 알린다 (Face ID 창·공유 시트는 사람이 닫을 때까지 기다린다).
 const N = (method, opts = {}) => Promise.race([
   window.Capacitor.nativePromise('VaultNative', method, opts).then((r) => r || {}),
-  new Promise((_, rej) => ['bioGet', 'share', 'clipGet'].includes(method) || setTimeout(() => rej(new Error('앱 기능이 응답하지 않습니다 (' + method + ')')), 5000)),
+  new Promise((_, rej) => ['bioGet', 'bioSet', 'share', 'clipGet'].includes(method) || setTimeout(() => rej(new Error('앱 기능이 응답하지 않습니다 (' + method + ')')), 5000)),
 ]);
 const parse = (t) => { try { return JSON.parse(t); } catch { return null; } };
 if (NATIVE) blob = parse((await N('fileGet', { key: 'blob' })).value);
