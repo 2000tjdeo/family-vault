@@ -1,6 +1,8 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
+const VERSION = 3; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const CATS = ['금융', '포털·메일', '쇼핑', '구독', '통신', '집', '기타'];
 const METHODS = ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'];
 const $app = document.getElementById('app'), $toast = document.getElementById('toast');
@@ -129,7 +131,7 @@ const vWelcome = () => `<main class="hero">
 </form>
 <button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>
 <label class="link filelabel">백업 파일에서 되살리기<input type="file" accept=".json,application/json" data-imp="backup"></label>
-</main>`;
+${VER}</main>`;
 
 const vRk = () => `<main>
 <h1>복구 키를<br>안전한 곳에 두세요</h1>
@@ -149,7 +151,7 @@ const pinpad = (title, sub, links) => `<main class="hero pinpad">${LOGO}<h1>${ti
 <span></span><button data-a="key" data-id="0">0</button><button data-a="key" data-id="del" aria-label="지우기">←</button></div>${links}</main>`;
 const vPinSetup = () => pinpad(ui.pinFirst ? '한 번 더 눌러 주세요' : '간편 암호 정하기',
   ui.pinFirst ? '' : '다음부터 숫자 6자리로 금고를 엽니다. 이 기기에서만 통하고, 5번 틀리면 마스터 비밀번호가 필요합니다.',
-  '<button class="link" data-a="go" data-id="home">나중에 하기</button>');
+  '<button class="link" data-a="pinLater">나중에 하기</button>');
 async function pinSetupDone(pin) {
   if (!ui.pinFirst) {
     if (/^(.)\1{5}$/.test(pin) || '01234567890'.includes(pin) || '09876543210'.includes(pin)) return toast('너무 쉬운 번호입니다. 다른 번호로 정해 주세요'), paintDots();
@@ -165,7 +167,7 @@ const vLock = () => {
 ${m !== 'pin' && quick.pin ? '<button class="link" data-a="lockTo" data-id="pin">간편 암호로 열기</button>' : ''}
 ${m !== 'pw' ? '<button class="link" data-a="lockTo" data-id="pw">마스터 비밀번호로 열기</button>' : ''}
 ${m !== 'rk' ? '<button class="link" data-a="lockTo" data-id="rk">비밀번호를 잊었어요 (복구 키로 열기)</button>' : ''}
-<button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>`;
+<button class="link" data-a="go" data-id="openBundle">가족에게 꾸러미를 받았어요</button>${VER}`;
   if (m === 'pin') return pinpad('간편 암호 입력', '', links);
   return `<main class="hero">${LOGO}<h1>금고 열기</h1>
 <form data-f="unlock" class="card stack">
@@ -296,7 +298,7 @@ ${quick.pin ? '<div class="card list"><button class="row" data-a="pinOff"><span 
 <label>새 비밀번호 (10자 이상)<input name="pw" type="password" minlength="10" required autocomplete="new-password"></label>
 <label>한 번 더<input name="pw2" type="password" minlength="10" required autocomplete="new-password"></label>
 <button class="ghost">바꾸기</button></form>
-<button class="ghost danger" data-a="wipe">이 기기에서 금고 삭제</button>`;
+<button class="ghost danger" data-a="wipe">이 기기에서 금고 삭제</button>${VER}`;
   },
 };
 const outPanel = () => ui.out ? `<section class="panel" id="out"><small>${esc(ui.out.to)}에게 줄 꾸러미 코드</small>
@@ -342,6 +344,7 @@ const actions = {
   closeOut: () => { ui.out = null; render(); },
   closeBundle: () => { ui.bundle = null; ui.view = 'home'; render(); },
   rkDone: () => { ui.newRk = null; go('pinSetup'); },
+  pinLater: () => { quick.asked = true; saveQuick(); go('home'); },
   lockTo: (id) => { ui.lockMode = id; ui.pin = ''; render(); },
   async key(id) {
     if (ui.pinBusy) return;
@@ -421,7 +424,7 @@ const forms = {
   async unlock(fd) {
     try { S = await V.unlock(blob, fd.get('secret'), ui.lockMode === 'rk'); } catch { return toast('맞지 않습니다. 다시 확인해 주세요'); }
     if (ui.lockMode === 'rk') { ui.lockMode = 'pw'; toast('복구 키로 열었습니다. 새 비밀번호를 정해 주세요'); return go('settings'); }
-    go('home');
+    go(quick.pin || quick.asked ? 'home' : 'pinSetup');
   },
   async bundleOpen(fd) {
     try { ui.bundle = await V.openBundle(JSON.parse(await fd.get('file').text()), fd.get('code')); render(); }
@@ -495,5 +498,10 @@ document.addEventListener('change', async (e) => {
 });
 
 // 개발 중(localhost)에는 캐시가 수정본을 가리지 않도록 서비스 워커를 켜지 않는다.
-if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch(() => {});
+  // 새 버전이 설치되면 잠긴 화면에서 한 번 새로 고쳐 바로 적용한다 (금고가 열려 있으면 작업을 끊지 않는다).
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !S) location.reload(); }, { once: true });
+}
 render();
