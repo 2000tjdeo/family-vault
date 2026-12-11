@@ -1,0 +1,53 @@
+// 실행: node vault.test.mjs
+import assert from 'node:assert/strict';
+import * as V from './vault.js';
+
+const { session, recoveryKey } = await V.createVault('correct horse battery');
+session.data.items.push(V.newItem({ name: '은행', pass: 'p@ss', recipientIds: ['r1'] }));
+const blob = JSON.parse(JSON.stringify(await V.toBlob(session)));
+assert.ok(!JSON.stringify(blob).includes('p@ss'), '저장본에 평문이 없어야 한다');
+
+assert.equal((await V.unlock(blob, 'correct horse battery')).data.items[0].pass, 'p@ss');
+await assert.rejects(V.unlock(blob, 'wrong password'), '틀린 비밀번호는 거부');
+assert.equal((await V.unlock(blob, recoveryKey.toLowerCase().replaceAll('-', ' '), true)).data.items[0].name, '은행');
+await assert.rejects(V.unlock(blob, V.newCode(), true), '틀린 복구 키는 거부');
+
+await V.changePassword(session, 'new password 123');
+const blob2 = await V.toBlob(session);
+await assert.rejects(V.unlock(blob2, 'correct horse battery'), '바꾼 뒤 옛 비밀번호는 거부');
+assert.equal((await V.unlock(blob2, 'new password 123')).data.items.length, 1);
+assert.equal((await V.unlock(blob2, recoveryKey, true)).data.items.length, 1, '복구 키는 그대로 유효');
+
+const dev = await V.newDeviceKey(), pinBox = await V.pinWrap(session.dekRaw, '482915', dev);
+assert.equal((await V.openWith(blob2, await V.pinUnwrap(pinBox, '482915', dev))).data.items.length, 1, 'PIN으로 열림');
+await assert.rejects(V.pinUnwrap(pinBox, '482916', dev), '틀린 PIN은 거부');
+await assert.rejects(V.pinUnwrap(pinBox, '482915', await V.newDeviceKey()), '다른 기기 열쇠로는 PIN이 맞아도 거부');
+const prf = crypto.getRandomValues(new Uint8Array(32)), bioBox = await V.keyWrap(session.dekRaw, prf);
+assert.equal((await V.openWith(blob2, await V.keyUnwrap(bioBox, prf))).data.items.length, 1, '생체 비밀로 열림');
+await assert.rejects(V.keyUnwrap(bioBox, crypto.getRandomValues(new Uint8Array(32))), '다른 생체 비밀은 거부');
+
+const { code, file } = await V.makeBundle(session.data.items, { to: '배우자', message: '안녕' });
+assert.equal((await V.openBundle(file, code)).items[0].pass, 'p@ss');
+await assert.rejects(V.openBundle(file, V.newCode()), '틀린 코드는 거부');
+await assert.rejects(V.openBundle(blob2, code), '금고 백업은 꾸러미가 아님');
+
+const now = Date.parse('2026-12-11');
+assert.equal(V.daysLeft({ days: 90, lastCheckin: now - 67 * 864e5 }, now), 23);
+assert.equal(V.certDays({ certExpiry: '2026-12-23' }, now), 12);
+const al = V.alerts({ items: [
+  V.newItem({ name: 'a' }), V.newItem({ name: 'b', certExpiry: '2026-12-23', recipientIds: ['r1'] }),
+  V.newItem({ name: 'c', recipientIds: ['r1'] }),
+] }, now);
+assert.deepEqual(al.map((x) => [x.name, x.text]), [['b', '인증서 만료 12일 전'], ['a', '받는 사람 없음']]);
+
+const items = V.csvToItems('﻿name,url,username,password,note\r\n"A, Inc",https://a.com,me,"p""q,1","line1\nline2"\n,https://b.com,you,pw2,\n');
+assert.equal(items.length, 2);
+assert.deepEqual([items[0].name, items[0].pass, items[0].note], ['A, Inc', 'p"q,1', 'line1\nline2']);
+assert.equal(items[1].name, 'https://b.com');
+assert.throws(() => V.csvToItems('a,b\n1,2'), /password/);
+
+const pw = V.genPassword(24);
+assert.equal(pw.length, 24);
+assert.notEqual(pw, V.genPassword(24));
+assert.match(V.newCode(), /^([A-HJ-NP-Z2-9]{4}-){5}[A-HJ-NP-Z2-9]{4}$/);
+console.log('ok');

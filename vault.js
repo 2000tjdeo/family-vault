@@ -1,0 +1,144 @@
+// 금고의 암호화와 데이터 로직. 화면 코드 없이 Node에서도 그대로 돈다 (vault.test.mjs).
+const enc = new TextEncoder(), dec = new TextDecoder();
+const b64 = (buf) => { let s = ''; for (const b of new Uint8Array(buf)) s += String.fromCharCode(b); return btoa(s); };
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
+const DAY = 864e5;
+
+// ponytail: PBKDF2-SHA256 60만 회(OWASP 권고치). 브라우저 내장이라 의존성이 없다.
+// GPU 공격 내성이 더 필요해지면 Argon2id(WASM)로 바꾸고 blob.v를 올린다.
+export const ITER = 600000;
+
+async function kek(secret, salt) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(secret), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: ITER, hash: 'SHA-256' }, base,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function seal(key, bytes) {
+  const iv = rand(12);
+  return { iv: b64(iv), ct: b64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes)) };
+}
+async function open(key, box) {
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, key, unb64(box.ct)));
+}
+async function wrap(secret, raw) {
+  const salt = rand(16);
+  return { salt: b64(salt), ...(await seal(await kek(secret, salt), raw)) };
+}
+const unwrap = async (secret, w) => open(await kek(secret, unb64(w.salt)), w);
+const importDek = (raw) => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+
+// 헷갈리는 글자(0/O, 1/I)를 뺀 32자. 24자 = 120비트.
+const A32 = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const newCode = () => [...rand(24)].map((b) => A32[b & 31]).join('').match(/.{4}/g).join('-');
+const norm = (s) => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+export const emptyData = () => ({
+  items: [], recipients: [],
+  settings: { days: 90, lastCheckin: Date.now(), easy: false, message: '' },
+});
+export const newItem = (f = {}) => ({
+  id: crypto.randomUUID(), name: '', cat: '기타', url: '', user: '', pass: '', methods: [],
+  certExpiry: '', recipientIds: [], shared: false, note: '', updated: Date.now(), ...f,
+});
+
+// 데이터 키(DEK) 하나를 비밀번호와 복구 키로 각각 감싼다. 둘 중 하나로 열 수 있다.
+export async function createVault(password) {
+  const dekRaw = rand(32), recoveryKey = newCode();
+  const session = {
+    dekRaw, dek: await importDek(dekRaw),
+    pw: await wrap(password, dekRaw), rk: await wrap(norm(recoveryKey), dekRaw), data: emptyData(),
+  };
+  return { session, recoveryKey };
+}
+export async function toBlob(s) {
+  return { v: 1, pw: s.pw, rk: s.rk, data: await seal(s.dek, enc.encode(JSON.stringify(s.data))) };
+}
+// 비밀번호나 복구 키가 틀리면 예외를 던진다 (AES-GCM 인증 실패).
+export async function unlock(blob, secret, useRecovery = false) {
+  return openWith(blob, await unwrap(useRecovery ? norm(secret) : secret, useRecovery ? blob.rk : blob.pw));
+}
+export async function openWith(blob, dekRaw) {
+  const dek = await importDek(dekRaw);
+  const data = JSON.parse(dec.decode(await open(dek, blob.data)));
+  return { dekRaw, dek, pw: blob.pw, rk: blob.rk, data };
+}
+
+// ── 이 기기에서만 쓰는 빠른 열기 ──────────────────────────────────
+// 6자리 숫자는 100만 가지뿐이라 그것만으로 잠그면 금방 뚫린다. 그래서 꺼낼 수 없는(non-extractable)
+// 기기 열쇠로 한 번 더 감싼다. 이 포장은 금고 백업에 넣지 않으므로, 백업 파일이 새도 PIN 대입은 불가능하다.
+// ponytail: 기기 자체를 통째로 가져간 공격자까지는 못 막는다. 그 수준이 필요하면 PIN 대신 생체 인증만 쓴다.
+export const newDeviceKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+export async function pinWrap(dekRaw, pin, deviceKey) {
+  return seal(deviceKey, enc.encode(JSON.stringify(await wrap(pin, dekRaw))));
+}
+export async function pinUnwrap(box, pin, deviceKey) {
+  return unwrap(pin, JSON.parse(dec.decode(await open(deviceKey, box))));
+}
+// 생체 인증(패스키 PRF)이 내주는 32바이트 비밀로 감싼다.
+export const keyWrap = async (dekRaw, secret32) => seal(await importDek(secret32), dekRaw);
+export const keyUnwrap = async (box, secret32) => open(await importDek(secret32), box);
+export async function changePassword(s, password) { s.pw = await wrap(password, s.dekRaw); }
+
+// 전달 꾸러미: 고른 항목만 일회용 코드로 잠근 파일. 받는 사람은 파일과 코드가 모두 있어야 연다.
+export async function makeBundle(items, meta) {
+  const code = newCode(), salt = rand(16);
+  const body = enc.encode(JSON.stringify({ ...meta, made: Date.now(), items }));
+  return { code, file: { v: 1, kind: 'bundle', salt: b64(salt), ...(await seal(await kek(norm(code), salt), body)) } };
+}
+export async function openBundle(file, code) {
+  if (file?.kind !== 'bundle') throw new Error('꾸러미 파일이 아닙니다');
+  return JSON.parse(dec.decode(await open(await kek(norm(code), unb64(file.salt)), file)));
+}
+
+export const daysLeft = (st, now = Date.now()) => st.days - Math.floor((now - st.lastCheckin) / DAY);
+export const certDays = (it, now = Date.now()) =>
+  it.certExpiry ? Math.ceil((Date.parse(it.certExpiry) - now) / DAY) : null;
+export function alerts(data, now = Date.now()) {
+  const out = [];
+  for (const it of data.items) {
+    const d = certDays(it, now);
+    if (d !== null && d <= 30) out.push({ id: it.id, name: it.name, warn: true, text: d < 0 ? '인증서 만료됨' : `인증서 만료 ${d}일 전` });
+    else if (!it.recipientIds.length) out.push({ id: it.id, name: it.name, warn: false, text: '받는 사람 없음' });
+  }
+  return out.sort((a, b) => b.warn - a.warn);
+}
+
+export function genPassword(n = 20) {
+  const A = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*-_';
+  const limit = 256 - (256 % A.length); // 나머지 편향을 없애려고 limit 이상은 버린다
+  let out = '';
+  while (out.length < n) for (const b of rand(n * 2)) if (b < limit && out.length < n) out += A[b % A.length];
+  return out;
+}
+
+export function parseCsv(text) {
+  const rows = []; let row = [], cell = '', q = false;
+  text = text.replace(/^﻿/, '');
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') { cell += '"'; i++; }
+      else q = false;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); cell = ''; rows.push(row); row = [];
+    } else cell += c;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((x) => x !== ''));
+}
+// 크롬·엣지·대부분의 관리자가 내보내는 name,url,username,password,note 형식.
+export function csvToItems(text) {
+  const [head = [], ...rows] = parseCsv(text);
+  const col = (n) => head.findIndex((h) => h.trim().toLowerCase() === n);
+  const [n, u, us, p, no] = ['name', 'url', 'username', 'password', 'note'].map(col);
+  if (p < 0) throw new Error('password 열이 없습니다');
+  return rows.map((r) => newItem({
+    name: r[n] || r[u] || '이름 없음', url: r[u] || '', user: r[us] || '', pass: r[p] || '', note: r[no] || '',
+    methods: ['비밀번호'],
+  }));
+}
