@@ -1,7 +1,7 @@
 import * as V from './vault.js';
 
 const KEY = 'family-vault';
-const VERSION = 6; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
+const VERSION = 7; // 화면에 보이는 버전. 배포할 때마다 올려서 폰이 새 파일을 받았는지 확인한다.
 const VER = `<small class="ver">버전 ${VERSION}</small>`;
 const CATS = ['금융', '포털·메일', '쇼핑', '구독', '통신', '집', '기타'];
 const METHODS = ['비밀번호', '공동인증서', '간편인증', 'OTP', '패스키'];
@@ -307,8 +307,12 @@ ${bioOk() ? `<div class="card list"><button class="row" data-a="${S.bio ? 'bioOf
 <button class="row" data-a="newRk"><span class="grow"><b>복구 키 ${S.rk ? '새로 만들기' : '만들기'} (선택)</b><small>Face ID 없이 백업 파일을 열 때 쓰는 비상 열쇠</small></span><span class="tag">${S.rk ? '있음' : '없음'}</span></button></div>
 <h2>가져오기·내보내기</h2>
 <div class="card list"><label class="row filelabel"><span class="grow"><b>CSV에서 가져오기</b><small>크롬 등에서 내보낸 파일이나 이름·계정·비밀번호 열이 있는 표</small></span><input type="file" accept=".csv,text/csv" data-imp="csv"></label>
+<button class="row" data-a="pasteCsv"><span class="grow"><b>복사한 표 붙여넣기</b><small>Mac에서 복사한 CSV 내용을 파일 없이 바로 넣습니다</small></span></button>
 <button class="row" data-a="backup"><span class="grow"><b>백업 파일 내보내기</b><small>잠긴 채로 저장됩니다. 같은 Apple 계정의 Face ID나 복구 키로 엽니다</small></span></button>
 <label class="row filelabel"><span class="grow"><b>백업 파일 불러오기</b><small>지금 금고를 백업 내용으로 바꿉니다</small></span><input type="file" accept=".json,application/json" data-imp="backup"></label></div>
+<form data-f="paste" class="card pad stack"><h2>직접 붙여넣기</h2>
+<label>위 버튼이 안 되면 여기를 길게 눌러 붙여넣기<textarea name="csv" rows="3" required autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></label>
+<button class="ghost">붙여넣은 내용 가져오기</button></form>
 <form data-f="password" class="card pad stack"><h2>마스터 비밀번호 ${S.pw ? '바꾸기' : '추가 (선택)'}</h2>
 <p class="muted">정해 두면 백업 파일을 비밀번호로도 열 수 있습니다.</p>
 <label>새 비밀번호 (10자 이상)<input name="pw" type="password" minlength="10" required autocomplete="new-password"></label>
@@ -404,6 +408,12 @@ const actions = {
     if (!quick.pin && !S.pw && !S.rk) return toast('Face ID를 끄려면 먼저 간편 암호를 정해 주세요');
     S.bio = null; await save(); render();
   },
+  async pasteCsv() {
+    let text = '';
+    try { text = await navigator.clipboard.readText(); } catch { return toast('바로 읽지 못했어요. 아래 칸에 직접 붙여 넣어 주세요'); }
+    if (!text.trim()) return toast('복사된 내용이 없어요. Mac에서 다시 복사해 주세요');
+    try { await importCsv(text); } catch (e) { toast('가져오지 못했어요: ' + e.message); }
+  },
   lock,
   gen: () => { document.querySelector('[name=pass]').value = V.genPassword(); },
   async del() {
@@ -466,18 +476,27 @@ const forms = {
     S.data.recipients.push({ id: crypto.randomUUID(), name: fd.get('name').trim(), contact: fd.get('contact').trim() });
     await save(); render();
   },
+  async paste(fd) {
+    try { await importCsv(fd.get('csv')); } catch (e) { toast('가져오지 못했어요: ' + e.message); }
+  },
   async password(fd) {
     const pw = samePw(fd); if (!pw) return;
     await V.changePassword(S, pw); await save(); toast('마스터 비밀번호를 저장했습니다'); render();
   },
 };
 
+// 같은 내용을 두 번 넣어도 늘어나지 않게, 이름·계정·비밀번호가 모두 같은 항목은 건너뛴다.
+async function importCsv(text) {
+  const sig = (i) => JSON.stringify([i.name, i.user, i.pass]);
+  const have = new Set(S.data.items.map(sig));
+  const items = V.csvToItems(text).filter((i) => !have.has(sig(i)) && have.add(sig(i)));
+  S.data.items.push(...items); await save();
+  toast(items.length ? `${items.length}개를 가져왔어요` : '새로 가져올 항목이 없어요 (이미 들어 있습니다)');
+  go('vault');
+}
 async function importFile(kind, file) {
   try {
-    if (kind === 'csv') {
-      const items = V.csvToItems(await file.text());
-      S.data.items.push(...items); await save(); toast(`${items.length}개를 가져왔어요`); return go('vault');
-    }
+    if (kind === 'csv') return await importCsv(await file.text());
     const b = JSON.parse(await file.text());
     if (b?.v !== 1 || !b.data || !(b.bio || b.pw || b.rk)) throw new Error('백업 파일이 아닙니다');
     if (blob && !confirm('지금 금고를 이 백업으로 바꿉니다. 계속할까요?')) return;
